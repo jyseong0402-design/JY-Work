@@ -422,21 +422,22 @@ export class InkPad {
     const list = [];
     let page = null, y = top;
     const newPage = () => { page = { strokes: [], ls }; list.push(page); y = top; };
-    const put = (t) => {
-      const s = { t: 'txt', x, y: 0, w, h: 0, text: t, c, fs };
-      txtLines(s);
-      if (!page || (y + s.h > bottom && y > top)) newPage();
-      s.y = Math.round(y * 10) / 10;
-      page.strokes.push(s);
-      y += Math.round(s.h / ls) * ls + gap; // 줄 칸 단위로
+    const put = (t, n) => {
+      page.strokes.push({ t: 'txt', x, y: Math.round(y * 10) / 10, w, h: n * ls, text: t, c, fs });
+      y += n * ls; // 줄 칸 단위로
     };
+    newPage();
     for (const p of paras) {
-      const probe = { t: 'txt', x, y: 0, w, h: 0, text: p, c, fs };
-      const lines = txtLines(probe);
-      const per = Math.max(1, Math.floor((bottom - top) / ls));
-      if (lines.length <= per) { put(p); continue; }
-      // 한 쪽보다 긴 문단은 화면 줄 단위로 나눠 여러 상자로
-      for (let i = 0; i < lines.length; i += per) put(lines.slice(i, i + per).join('\n'));
+      if (y > top) y += gap; // 문단 사이 한 칸 (쪽 첫머리는 빼고)
+      let lines = txtLines({ t: 'txt', x, y: 0, w, h: 0, text: p, c, fs });
+      let whole = true;
+      while (lines.length) {
+        const room = Math.floor((bottom - y) / ls + 0.01);
+        if (lines.length <= room) { put(whole ? p : lines.join('\n'), lines.length); break; }
+        // 남은 칸이 넉넉하고 문단이 길면 남은 칸을 채우고 나머지는 다음 쪽으로, 짧은 문단은 통째로 다음 쪽
+        if (room >= 2 && lines.length > 3) { put(lines.slice(0, room).join('\n'), room); lines = lines.slice(room); whole = false; }
+        newPage();
+      }
     }
     at = Math.max(0, Math.min(at, this.pages.length));
     // 맨 앞에 넣는데 원래 메모가 빈 쪽 하나뿐이면 그 빈 쪽은 뺌
