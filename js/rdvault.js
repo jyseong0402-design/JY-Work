@@ -281,6 +281,7 @@ async function walkXlsx(dir, path = '', depth = 0, out = []) {
 const SCAN_KEY = 'jy-rdscan';
 const scanCache = () => { try { return JSON.parse(localStorage.getItem(SCAN_KEY) || '{}'); } catch { return {}; } };
 const saveScan = (c) => { try { localStorage.setItem(SCAN_KEY, JSON.stringify(c)); } catch { /* 무시 */ } };
+const RDF_MAX = 10 * 1048576; // 폴더 자동 연결로 여는 파일 크기 상한 (계정별원장 기간 파일이 최대 약 8MB)
 async function rdfScan() {
   if (!rdf.dir || rdf.perm !== 'granted' || rdf.busy) return;
   rdf.busy = true; rdf.msg = '폴더를 확인하는 중…'; renderFolder();
@@ -288,28 +289,52 @@ async function rdfScan() {
     const all = await walkXlsx(rdf.dir);
     const month = st.month;
     const cache = scanCache();
-    const hits = [];
-    let other = 0;
+    const hits = [], big = [];
     for (const x of all) {
       const ms = nameMonths(x.name);
-      if (!ms || !ms.includes(month)) { other++; continue; }
+      if (!ms || !ms.includes(month)) continue;
       const f = await x.h.getFile();
+      // 큰 파일(Daily Report·거래처 Master 등 수십~100MB)은 브라우저가 열다 멈추므로 읽지 않음 — RD는 보통 몇 MB
+      if (f.size > RDF_MAX) { big.push(x.name); continue; }
       const sig = `${x.path}|${f.size}|${f.lastModified}`;
-      if (cache[sig] && !cache[sig].length) continue; // 보관함이 모르는 파일
+      if (cache[sig] && !cache[sig].length) continue; // 보관함이 모르는 파일 (이미 확인함)
       hits.push({ f, sig, path: x.path, range: ms.length > 1 });
     }
+    // 다른 폴더에 같은 이름이 있으면(예: 외상매출금\대흥_관리항목원장_2610 / 외상매입금\대흥_관리항목원장_2610) 폴더 이름을 앞에 붙여 따로 보관
+    const nameCount = {};
+    hits.forEach((x) => { nameCount[x.f.name] = (nameCount[x.f.name] || 0) + 1; });
+    // 1.40.1까지는 같은 이름끼리 서로 덮어써 하나만 남았음 → 폴더에서 온 그 옛 항목(이름·크기 같음)은 지우고 폴더 이름 붙은 것으로 다시 넣음
+    const dupOld = st.files.filter((y) => y.month === month && nameCount[y.name] > 1 && hits.some((x) => x.f.name === y.name && x.f.size === y.size));
+    for (const y of dupOld) await rdDel(y.id);
+    if (dupOld.length) st.files = await rdAll();
+    hits.forEach((x) => {
+      if (nameCount[x.f.name] > 1) {
+        const parts = x.path.split('\\');
+        x.f = new File([x.f], `${parts[parts.length - 2] || '폴더'} ${x.f.name}`, { lastModified: x.f.lastModified, type: x.f.type });
+      }
+    });
     const have = (f) => st.files.some((y) => y.month === month && y.name === f.name && y.size === f.size && (y.lastModified || 0) >= f.lastModified);
     const fresh = hits.filter((x) => !have(x.f));
-    let added = [], unknown = [];
-    if (fresh.length) {
-      const r = await addFiles(fresh.map((x) => x.f), { forceMonth: month, onlyKnown: true, quiet: true });
-      fresh.forEach((x) => { cache[x.sig] = r.types[x.f.name] || []; });
+    const added = [], unknown = [], failed = [];
+    // 한 파일씩 읽고 바로 기록 (중간에 실패해도 다음에 처음부터 다시 읽지 않음), 사이사이 화면이 멈추지 않게 쉼
+    for (let i = 0; i < fresh.length; i++) {
+      const x = fresh[i];
+      rdf.msg = `폴더를 확인하는 중… (${i + 1}/${fresh.length}) ${x.f.name}`; renderFolder();
+      await new Promise((r) => setTimeout(r, 30));
+      try {
+        const r = await addFiles([x.f], { forceMonth: month, onlyKnown: true, quiet: true });
+        const types = r.types[x.f.name] || [];
+        cache[x.sig] = types;
+        (types.length ? added : unknown).push(x);
+      } catch (err) {
+        console.warn('RD 폴더 읽기 실패', x.path, err);
+        cache[x.sig] = []; // 못 읽는 파일은 다음부터 건너뜀 (파일이 바뀌면 다시 확인)
+        failed.push(x);
+      }
       saveScan(cache);
-      added = fresh.filter((x) => (r.types[x.f.name] || []).length);
-      unknown = fresh.filter((x) => !(r.types[x.f.name] || []).length);
     }
     const inVault = hits.filter((x) => have(x.f)).length;
-    rdf.msg = `${monthLabel(month)}: 폴더에서 이 달 파일 ${hits.length}개 · 보관함에 ${inVault}개${added.length ? ` (새로 ${added.length}개 넣음: ${added.map((x) => x.f.name).join(', ')})` : ''}${unknown.length ? ` · 보관함 자료에 쓰지 않는 파일이라 건너뜀 ${unknown.length}개: ${unknown.map((x) => x.f.name).join(', ')}` : ''}${hits.some((x) => x.range) ? ' · 여러 달이 든 기간 파일 포함' : ''}`;
+    rdf.msg = `${monthLabel(month)}: 폴더에서 이 달 파일 ${hits.length}개 · 보관함에 ${inVault}개${added.length ? ` (새로 ${added.length}개 넣음: ${added.map((x) => x.f.name).join(', ')})` : ''}${unknown.length ? ` · 보관함 자료에 쓰지 않는 파일이라 건너뜀 ${unknown.length}개: ${unknown.map((x) => x.f.name).join(', ')}` : ''}${failed.length ? ` · ⚠ 읽지 못한 파일 ${failed.length}개: ${failed.map((x) => x.f.name).join(', ')}` : ''}${big.length ? ` · ${Math.round(RDF_MAX / 1048576)}MB 넘는 큰 파일 ${big.length}개는 읽지 않음(Daily Report·거래처 Master 등)` : ''}${hits.some((x) => x.range) ? ' · 여러 달이 든 기간 파일 포함' : ''}`;
   } catch (e) {
     rdf.msg = '⚠ 폴더를 읽지 못했습니다: ' + (e.message || e);
   } finally {
