@@ -87,6 +87,7 @@ function drawImg(ctx, s, scale, onload) {
 export const isTxt = (s) => s.t === 'txt';
 export const isBox = (s) => s.t === 'img' || s.t === 'txt'; // 옮기기·크기 조절 도구로 다루는 것
 export const TXT_LH = 1.35;
+const TXT_SIZES = [14, 18, 22, 28, 34, 40, 52, 64]; // 글상자 글자 크기 단계 (쪽 가로 1000 기준)
 const TXT_FONT = (px) => `${px}px "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif`;
 let measureCtx = null;
 // 줄 나눔은 논리 좌표(가로 1000)에서 계산 → 화면 크기와 상관없이 같은 위치에서 줄이 바뀜
@@ -286,7 +287,7 @@ export class InkPad {
 
   /* ---- 데이터 ---- */
   load(data) {
-    if (this.editing) { this.editing.ta.remove(); this.editing.grip?.remove(); this.editing = null; } // 다른 메모로 바뀜: 입력 중이던 글상자는 버림
+    if (this.editing) { this.editing.ta.remove(); this.editing.grip?.remove(); this.editing.bar?.remove(); this.editing = null; } // 다른 메모로 바뀜: 입력 중이던 글상자는 버림
     this.pages = data?.pages?.length ? data.pages.map((p) => ({ strokes: [...p.strokes], ls: p.ls || (p.strokes.length ? LINE : 0) })) : [{ strokes: [] }];
     this.undoStack = [];
     this.redoStack = [];
@@ -493,8 +494,12 @@ export class InkPad {
   clearFind() { this.pagesEl?.querySelectorAll('.txt-find').forEach((e) => e.remove()); }
 
   /* ---- 글상자 입력·고치기 ---- */
-  // 펜 굵기(가늘게·보통·굵게)를 글자 크기로 사용
-  txtSize() { return { 2: 22, 3.5: 28, 6: 40 }[this.tool.w] || 28; }
+  // 새 글상자 글자 크기: 마지막으로 고른 크기(A−/A+), 없으면 펜 굵기(가늘게·보통·굵게)
+  txtSize() {
+    let v = 0;
+    try { v = +localStorage.getItem('jy-txtfs') || 0; } catch { /* 무시 */ }
+    return TXT_SIZES.includes(v) ? v : ({ 2: 22, 3.5: 28, 6: 40 }[this.tool.w] || 28);
+  }
   // 글자 도구로 누름: 글상자 위 = 고치기, 입력 중에 바깥 = 입력 끝, 빈 곳 = 새 글상자
   txtHit(page, [x, y]) {
     return [...(this.pages[page]?.strokes || [])].reverse().find((s) => isTxt(s) && x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + (s.h || s.fs * TXT_LH));
@@ -568,10 +573,38 @@ export class InkPad {
       grip.addEventListener('pointercancel', end);
     });
     host.appendChild(grip);
+    // 입력 중 위쪽 글자 크기 막대: A− 크기 A+ (누를 때 입력칸 포커스 유지)
+    const bar = document.createElement('span');
+    bar.className = 'ink-txt-size';
+    bar.innerHTML = '<button type="button" data-d="-1" title="글자 작게">A−</button><b></b><button type="button" data-d="1" title="글자 크게">A+</button>';
+    const placeBar = () => {
+      const sc2 = this.scale, top = s.y * sc2 - 42;
+      Object.assign(bar.style, { left: s.x * sc2 + 'px', top: (top >= 0 ? top : s.y * sc2 + ta.offsetHeight + 10) + 'px' });
+      bar.querySelector('b').textContent = s.fs;
+    };
+    bar.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const btn = ev.target.closest('button');
+      if (!btn) return;
+      const i = TXT_SIZES.findIndex((v) => v >= s.fs);
+      const next = TXT_SIZES[Math.max(0, Math.min(TXT_SIZES.length - 1, (i < 0 ? TXT_SIZES.length - 1 : i) + +btn.dataset.d))];
+      if (next === s.fs) return;
+      s.fs = next;
+      try { localStorage.setItem('jy-txtfs', String(next)); } catch { /* 무시 */ }
+      ta.style.fontSize = s.fs * this.scale + 'px';
+      fit(); placeBar();
+      ta.focus({ preventScroll: true });
+    });
+    // 마우스로 누를 때 입력칸 포커스가 빠져 글상자가 끝나지 않게
+    bar.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+    bar.addEventListener('click', (ev) => ev.stopPropagation());
+    host.appendChild(bar);
+    ta.addEventListener('input', () => { if (s.y * this.scale < 42) placeBar(); });
     s.editing = true;
     this.redraw(page);
-    this.editing = { page, s, ta, grip, isNew, from: s.text || '' };
-    fit();
+    this.editing = { page, s, ta, grip, bar, isNew, from: s.text || '', fromFs: s.fs };
+    grip.addEventListener('pointermove', placeBar); // 손잡이로 옮기면 크기 막대도 따라감
+    fit(); placeBar();
     ta.focus({ preventScroll: true });
     if (!isNew) ta.setSelectionRange(ta.value.length, ta.value.length);
   }
@@ -579,9 +612,10 @@ export class InkPad {
     const e = this.editing;
     if (!e) return;
     this.editing = null;
-    const { page, s, ta, grip, isNew, from } = e;
+    const { page, s, ta, grip, bar, isNew, from, fromFs } = e;
     ta.remove();
     grip?.remove();
+    bar?.remove();
     delete s.editing;
     const text = ta.value.replace(/\s+$/, '');
     const list = this.pages[page]?.strokes;
@@ -589,11 +623,13 @@ export class InkPad {
     if (isNew) {
       if (text) { s.text = text; list.push(s); this.push({ type: 'add', page, stroke: s }); txtLines(s); this.markLast(page, s.y + s.h); this.changed(); }
     } else if (!text) {
+      s.fs = fromFs; // 지운 상자를 되돌리면 원래 크기로
       const i = list.indexOf(s);
       if (i >= 0) { list.splice(i, 1); this.push({ type: 'erase', page, removed: [{ s, i }] }); this.changed(); }
-    } else if (text !== from) {
+    } else if (text !== from || s.fs !== fromFs) {
       s.text = text;
-      this.push({ type: 'txtedit', page, s, from: { text: from }, to: { text } });
+      // 글자·크기 바꾼 것을 한 번에 되돌리기 기록
+      this.push({ type: 'txtedit', page, s, from: { text: from, fs: fromFs }, to: { text, fs: s.fs } });
       this.changed();
     }
     this.redraw(page);
