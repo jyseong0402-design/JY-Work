@@ -384,10 +384,15 @@ export class InkPad {
       if (reverse) this.pages.splice(a.at ?? this.pages.length - 1, 1);
       else this.pages.splice(a.at ?? this.pages.length, 0, { strokes: [] });
       this.renderPages();
+    } else if (a.type === 'pages') { // 글이 든 쪽 여러 개 (키보드 글 옮기기)
+      if (reverse) this.pages.splice(a.at, a.list.length);
+      else this.pages.splice(a.at, 0, ...a.list);
+      this.renderPages();
     } else if (a.type === 'clear') {
       if (reverse) { a.after = this.pages; this.pages = a.before; } else { this.pages = a.after || [{ strokes: [] }]; }
       this.renderPages();
     }
+    if (a.hook) (reverse ? a.hook.undo : a.hook.redo)?.();
   }
   undo() { this.commitText(); const a = this.undoStack.pop(); if (!a) return; this.apply(a, true); this.redoStack.push(a); this.changed(); }
   redo() { this.commitText(); const a = this.redoStack.pop(); if (!a) return; this.apply(a, false); this.undoStack.push(a); this.changed(); }
@@ -401,6 +406,48 @@ export class InkPad {
     this.renderPages();
     this.changed();
     return at;
+  }
+
+  // 키보드 글을 at 쪽 앞에 새 쪽(들)로 넣음: 문단(빈 줄로 나뉨)마다 글상자 하나, 쪽이 차면 다음 쪽
+  // → 그 위·사이에 펜으로 덧쓰기 가능. 넣은 쪽 수를 돌려줌 (되돌리기 한 번에 전부 빠짐)
+  insertTextPages(text, at = 0, hook = null) {
+    this.commitText();
+    // 새 쪽 줄 간격(ls)에 글줄을 맞춤: 한 줄 = 줄 칸 하나, 빨간 여백선 오른쪽에서 시작, 문단 사이 한 칸
+    const ls = this.scale ? Math.round((TARGET_LS_PX / this.scale) * 10) / 10 : LINE;
+    const fs = Math.round((ls / TXT_LH) * 10) / 10, x = Math.round(ls * 2.6), w = PAGE_W - x - Math.round(ls * 0.6);
+    const top = ls, bottom = Math.floor(PAGE_H / ls) * ls - ls, gap = ls;
+    const c = this.tool.c;
+    const paras = String(text || '').replace(/\r/g, '').split(/\n\s*\n/).map((p) => p.replace(/\s+$/, '')).filter((p) => p.trim());
+    if (!paras.length) return 0;
+    const list = [];
+    let page = null, y = top;
+    const newPage = () => { page = { strokes: [], ls }; list.push(page); y = top; };
+    const put = (t) => {
+      const s = { t: 'txt', x, y: 0, w, h: 0, text: t, c, fs };
+      txtLines(s);
+      if (!page || (y + s.h > bottom && y > top)) newPage();
+      s.y = Math.round(y * 10) / 10;
+      page.strokes.push(s);
+      y += Math.round(s.h / ls) * ls + gap; // 줄 칸 단위로
+    };
+    for (const p of paras) {
+      const probe = { t: 'txt', x, y: 0, w, h: 0, text: p, c, fs };
+      const lines = txtLines(probe);
+      const per = Math.max(1, Math.floor((bottom - top) / ls));
+      if (lines.length <= per) { put(p); continue; }
+      // 한 쪽보다 긴 문단은 화면 줄 단위로 나눠 여러 상자로
+      for (let i = 0; i < lines.length; i += per) put(lines.slice(i, i + per).join('\n'));
+    }
+    at = Math.max(0, Math.min(at, this.pages.length));
+    // 맨 앞에 넣는데 원래 메모가 빈 쪽 하나뿐이면 그 빈 쪽은 뺌
+    const onlyBlank = this.pages.length === 1 && !this.pages[0].strokes.length;
+    // hook: 되돌리기·다시실행 때 키보드 글 칸도 같이 되살리기/비우기
+    if (onlyBlank) { this.pages = list; this.push({ type: 'clear', before: [{ strokes: [] }], after: list, hook }); }
+    else { this.pages.splice(at, 0, ...list); this.push({ type: 'pages', at, list, hook }); }
+    this.renderPages();
+    this.markLast(onlyBlank ? 0 : at, 0); // 메모를 다시 열면(또는 쪽을 다시 그리면) 옮긴 글 첫머리부터 보이게
+    this.changed();
+    return list.length;
   }
 
   /* ---- 화면 ---- */

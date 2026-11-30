@@ -781,7 +781,26 @@ document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.more')
 $('#moreMenu').addEventListener('click', (e) => { if (e.target.closest('button') && !e.target.closest('[data-act=finger]')) $('#moreMenu').classList.remove('open'); });
 let saveTimer = null;
 let lastSaved = '';
-fMeeting.addEventListener('input', (e) => { if (!e.target.closest('.ink-host')) scheduleSave(); });
+fMeeting.addEventListener('input', (e) => { if (!e.target.closest('.ink-host')) scheduleSave(); if (e.target === fMeeting.elements.content) syncTxtMove(); });
+// ✍️ 키보드 글 → 필기 맨 앞 쪽 글상자 (그 위에 펜으로 덧쓰기). 되돌리기(↶)는 필기 쪽만 빠지므로 글을 되살리려면 안내
+const syncTxtMove = () => { $('#txtMove').hidden = !fMeeting.elements.content.value.trim(); };
+$('#btnTxtToInk').onclick = () => {
+  const ta = fMeeting.elements.content;
+  const text = ta.value;
+  if (!text.trim()) return;
+  if (inkBlocked) { toast('⚠ 이 메모의 필기를 불러오지 못해 옮길 수 없습니다'); return; }
+  if (!confirm('키보드 글을 필기 맨 앞 쪽에 글상자로 옮길까요?\n옮긴 뒤 키보드 글 칸은 비워지고, 필기 쪽에서 글상자를 눌러 고치거나 펜으로 덧쓸 수 있습니다.')) return;
+  const setText = (v) => { ta.value = v; syncTxtMove(); scheduleSave(300); };
+  // ↶ 되돌리면 키보드 글 칸에 글이 돌아오고, ↷ 다시 하면 다시 비움
+  const n = pad.insertTextPages(text, 0, { undo: () => setText(text), redo: () => setText('') });
+  if (!n) return;
+  ta.value = '';
+  syncTxtMove();
+  setTab('ink');
+  setTimeout(() => { pad.pagesEl.scrollTop = 0; }, 120); // 첫 쪽 맨 위부터 (마지막 자리로 가는 것보다 뒤에)
+  scheduleSave(300);
+  toast(`✍️ 필기 ${n}쪽으로 옮겼습니다 — 글상자 위·옆에 펜으로 쓰면 됩니다`);
+};
 
 /* ----- 자동 저장: 쓰는 동안 1.2초 쉬면 저장, 닫을 때·앱을 내릴 때도 저장 ----- */
 function setSaveState(state) {
@@ -811,8 +830,9 @@ function saveMeeting({ final = false } = {}) {
   if (!o.id) delete o.id;
   if (!o.title) o.title = autoTitle(o);
   // 직접 요약하지 않았으면, 회의를 마칠 때 최신 내용으로 자동 요약을 다시 만듦
-  if (final && o.content && (!o.summary || o.summarizedBy === '자동')) {
-    const r = localSummarize(o.content, o.date);
+  const nt = final ? noteText(o.content) : '';
+  if (nt && (!o.summary || o.summarizedBy === '자동')) {
+    const r = localSummarize(nt, o.date);
     Object.assign(o, { summary: r.summary, decisions: r.decisions.join('\n'), actions: actionsToText(r.actions), keywords: r.keywords.join(', '), summarizedBy: '자동' });
   }
   const prev = o.id ? store.find('meetings', o.id) : null;
@@ -962,6 +982,7 @@ async function openMeeting(id, preset = {}, find = '') {
   renderPrevBox();
   setInfoOpen(!id ? true : pref('jy-info-open', '0') === '1');
   setTab(id && m.content && !m.inkPages ? 'text' : pref('jy-ed-tab', 'ink'));
+  syncTxtMove();
   // 예전 버전에서 켜진 전체화면이 남아 있으면 끔 (상단 알림창이 안 내려오는 원인)
   try { if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); } catch { /* 무시 */ }
   dlgMeeting.showModal();
@@ -1209,10 +1230,14 @@ function applySummary(r, by) {
   if (window.matchMedia('(max-width: 1099px)').matches) setTab('sum');
   scheduleSave(300);
 }
+// 자동 요약이 읽는 글 = 키보드 글 + 필기 쪽 글상자 글 (펜 필기 그림은 못 읽음)
+function noteText(content) {
+  return [content || '', ...pad.textBoxes().map((x) => x.t)].filter((t) => t.trim()).join('\n\n');
+}
 $('#btnLocalSum').onclick = () => {
-  const content = fMeeting.elements.content.value;
+  const content = noteText(fMeeting.elements.content.value);
   if (!content.trim()) {
-    $('#sumStatus').textContent = pad.isEmpty() ? '메모 내용을 먼저 입력해주세요.' : '자동 요약은 텍스트만 읽습니다. 펜 필기는 “✨ AI 요약” 또는 “필기 텍스트 변환”을 사용하세요.';
+    $('#sumStatus').textContent = pad.isEmpty() ? '메모 내용을 먼저 입력해주세요.' : '자동 요약은 글(키보드 글·글상자)만 읽습니다. 펜 필기는 “✨ AI 요약” 또는 “필기 텍스트 변환”을 사용하세요.';
     return;
   }
   applySummary(localSummarize(content, fMeeting.elements.date.value), '자동 요약');
@@ -1227,8 +1252,9 @@ $('#btnAiSum').onclick = () => {
   const o = read(fMeeting);
   if (!o.content && pad.isEmpty()) { $('#sumStatus').textContent = '메모 내용을 먼저 입력해주세요.'; return; }
   if (!aiEnabled()) {
-    if (o.content) {
-      applySummary(localSummarize(o.content, o.date), '자동 요약');
+    const nt = noteText(o.content);
+    if (nt) {
+      applySummary(localSummarize(nt, o.date), '자동 요약');
       $('#sumStatus').textContent = 'API 키가 없어 자동 요약을 사용했습니다. (필기 인식·AI 요약은 설정에서 키 입력 후 사용)';
     } else {
       $('#sumStatus').textContent = '펜 필기를 요약하려면 설정에서 Claude API 키를 입력해주세요.';

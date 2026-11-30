@@ -687,6 +687,9 @@ form[data-tab=text] .tbb.tool { color: var(--bar-dim); }
 .tabpane[data-pane=text] { align-items: center; padding: 14px 8px 0; }
 textarea.paper.lined { width: min(100%, 80vw); max-width: 1600px; box-shadow: 0 2px 10px rgba(0, 0, 0, .35); }
 @media (orientation: portrait) { textarea.paper.lined { width: 100%; } }
+.txt-move { width: min(100%, 80vw); max-width: 1600px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.txt-move[hidden] { display: none; }
+@media (orientation: portrait) { .txt-move { width: 100%; padding: 0 4px; } }
 .ed-sum { background: var(--bg); }
 
 /* 세로·좁은 화면: 제목 줄이고, 저장 표시는 기호만 */
