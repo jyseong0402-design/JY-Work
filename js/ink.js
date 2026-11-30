@@ -386,6 +386,9 @@ export class InkPad {
       this.renderPages();
     } else if (a.type === 'pagemove') {
       if (reverse) this.movePage(a.to, a.from, false); else this.movePage(a.from, a.to, false);
+    } else if (a.type === 'pagedel') {
+      if (reverse) this.pages.splice(a.at, 0, a.pg); else this.pages.splice(a.at, 1);
+      this.renderPages();
     } else if (a.type === 'pages') { // 글이 든 쪽 여러 개 (키보드 글 옮기기)
       if (reverse) this.pages.splice(a.at, a.list.length);
       else this.pages.splice(a.at, 0, ...a.list);
@@ -425,6 +428,20 @@ export class InkPad {
     this.renderPages();
     this.changed();
     return to;
+  }
+  // i 쪽을 지움 (🗑). 쪽이 하나뿐이면 안 지움. 되돌리기로 그 쪽 내용 그대로 복구
+  deletePage(i) {
+    this.commitText();
+    if (this.pages.length < 2 || i < 0 || i >= this.pages.length) return -1;
+    const [pg] = this.pages.splice(i, 1);
+    if (this.last) {
+      if (this.last.p === i) this.last = null;
+      else if (this.last.p > i) this.last.p--;
+    }
+    this.push({ type: 'pagedel', at: i, pg });
+    this.renderPages();
+    this.changed();
+    return Math.min(i, this.pages.length - 1);
   }
   // 키보드 글을 at 쪽 앞에 새 쪽(들)로 넣음: 문단(빈 줄로 나뉨)마다 글상자 하나, 쪽이 차면 다음 쪽
   // → 그 위·사이에 펜으로 덧쓰기 가능. 넣은 쪽 수를 돌려줌 (되돌리기 한 번에 전부 빠짐)
@@ -802,7 +819,7 @@ export class InkPad {
       const n = this.pages.length;
       // 오른쪽 아래 쪽 번호 + (쪽이 둘 이상이면) ▲ 앞으로 · ▼ 뒤로 쪽 옮기기
       el.innerHTML = `<canvas class="base"></canvas><canvas class="live"></canvas>`
-        + `<span class="pno">${n > 1 ? `<button type="button" class="pg-mv" data-d="-1" title="이 쪽을 앞으로" ${i ? '' : 'disabled'}>▲</button>` : ''}<b>${i + 1}</b>${n > 1 ? `<button type="button" class="pg-mv" data-d="1" title="이 쪽을 뒤로" ${last ? 'disabled' : ''}>▼</button>` : ''}</span>`
+        + `<span class="pno">${n > 1 ? `<button type="button" class="pg-mv" data-d="-1" title="이 쪽을 앞으로" ${i ? '' : 'disabled'}>▲</button>` : ''}<b>${i + 1}</b>${n > 1 ? `<button type="button" class="pg-mv" data-d="1" title="이 쪽을 뒤로" ${last ? 'disabled' : ''}>▼</button><button type="button" class="pg-mv pg-del" title="이 쪽 지우기">🗑</button>` : ''}</span>`
         + `<button type="button" class="pg-ins" data-at="${i}" title="${i ? `${i}쪽과 ${i + 1}쪽 사이에` : '맨 앞에'} 빈 쪽 끼우기">＋ 쪽</button>`
         + (last ? `<button type="button" class="pg-ins end" data-at="${i + 1}" title="맨 뒤에 빈 쪽 추가">＋ 쪽</button>` : '');
       el.querySelectorAll('.pg-ins').forEach((b) => {
@@ -817,6 +834,12 @@ export class InkPad {
         b.addEventListener('pointerdown', (e) => e.stopPropagation());
         b.onclick = (e) => {
           e.stopPropagation();
+          if (b.classList.contains('pg-del')) {
+            if (!confirm(`${i + 1}쪽을 지울까요?\n(실수로 지웠으면 ↶ 되돌리기로 돌아와요)`)) return;
+            const at = this.deletePage(i);
+            if (at >= 0) this.pagesEl.children[at]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
+          }
           const to = this.movePage(i, i + +b.dataset.d, true);
           if (to >= 0) this.pagesEl.children[to]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         };

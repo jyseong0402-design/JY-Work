@@ -336,6 +336,8 @@ form[data-tab=ink] [data-pane=ink], form[data-tab=text] [data-pane=text] { displ
 .ink-page .pg-mv { width: 30px; height: 28px; padding: 0; border: 1px solid rgba(125, 117, 80, .35); border-radius: 7px; background: rgba(255, 255, 255, .45); color: #7d7550; font-size: 13px; cursor: pointer; }
 .ink-page .pg-mv:hover:not(:disabled) { opacity: 1; color: var(--primary); border-color: var(--primary); background: rgba(255, 255, 255, .6); }
 .ink-page .pg-mv:disabled { opacity: .2; cursor: default; }
+.ink-page .pg-del { margin-left: 6px; font-size: 12px; }
+.ink-page .pg-del:hover { color: #c0392b !important; border-color: #c0392b !important; }
 @media print { .ink-page .pg-mv { display: none; } }
 /* 글상자 입력칸(글자 도구) — 쪽 위에 그대로 겹쳐 보임 */
 .ink-page .ink-txt { position: absolute; z-index: 3; margin: 0; padding: 0; border: 0; outline: 1.5px dashed var(--primary); outline-offset: 3px; background: rgba(255, 255, 255, .55); resize: none; overflow: hidden; font-family: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; white-space: pre-wrap; word-break: break-all; box-sizing: content-box; }
