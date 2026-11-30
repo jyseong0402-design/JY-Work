@@ -783,24 +783,44 @@ let saveTimer = null;
 let lastSaved = '';
 fMeeting.addEventListener('input', (e) => { if (!e.target.closest('.ink-host')) scheduleSave(); if (e.target === fMeeting.elements.content) syncTxtMove(); });
 // ✍️ 키보드 글 → 필기 맨 앞 쪽 글상자 (그 위에 펜으로 덧쓰기). 되돌리기(↶)는 필기 쪽만 빠지므로 글을 되살리려면 안내
-const syncTxtMove = () => { $('#txtMove').hidden = !fMeeting.elements.content.value.trim(); };
+const syncTxtMove = () => {
+  $('#txtMove').hidden = !fMeeting.elements.content.value.trim();
+  $('#txtMoveAt').hidden = true; $('#btnTxtToInk').hidden = false; // 자리 고르기는 접음
+};
+// 필기가 있으면 넣을 자리(맨 앞 · 보던 쪽 뒤 · 맨 뒤)를 고름, 빈 메모는 바로 옮김
 $('#btnTxtToInk').onclick = () => {
+  if (inkBlocked) { toast('⚠ 이 메모의 필기를 불러오지 못해 옮길 수 없습니다'); return; }
+  if (pad.isEmpty()) { txtToInk(0); return; }
+  const cur = Math.min(inkViewPage, pad.pages.length - 1);
+  $('#txtAtCur').textContent = `${cur + 1}쪽 뒤`;
+  $('#txtAtCur').hidden = cur === pad.pages.length - 1; // 마지막 쪽이면 '맨 뒤'와 같으므로 숨김
+  $('#txtMoveAt').hidden = false;
+  $('#btnTxtToInk').hidden = true;
+};
+$('#txtMoveAt').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  $('#txtMoveAt').hidden = true;
+  $('#btnTxtToInk').hidden = false;
+  const k = b.dataset.at;
+  if (k) txtToInk(k === 'front' ? 0 : k === 'end' ? pad.pages.length : Math.min(inkViewPage, pad.pages.length - 1) + 1);
+};
+function txtToInk(at) {
   const ta = fMeeting.elements.content;
   const text = ta.value;
   if (!text.trim()) return;
-  if (inkBlocked) { toast('⚠ 이 메모의 필기를 불러오지 못해 옮길 수 없습니다'); return; }
-  if (!confirm('키보드 글을 필기 맨 앞 쪽에 글상자로 옮길까요?\n옮긴 뒤 키보드 글 칸은 비워지고, 필기 쪽에서 글상자를 눌러 고치거나 펜으로 덧쓸 수 있습니다.')) return;
   const setText = (v) => { ta.value = v; syncTxtMove(); scheduleSave(300); };
   // ↶ 되돌리면 키보드 글 칸에 글이 돌아오고, ↷ 다시 하면 다시 비움
-  const n = pad.insertTextPages(text, 0, { undo: () => setText(text), redo: () => setText('') });
+  const n = pad.insertTextPages(text, at, { undo: () => setText(text), redo: () => setText('') });
   if (!n) return;
   ta.value = '';
   syncTxtMove();
   setTab('ink');
-  setTimeout(() => { pad.pagesEl.scrollTop = 0; }, 120); // 첫 쪽 맨 위부터 (마지막 자리로 가는 것보다 뒤에)
+  // 옮긴 첫 쪽 맨 위부터 보이게 (마지막 자리로 가는 것보다 뒤에)
+  setTimeout(() => { const el = pad.pagesEl.children[at]; pad.pagesEl.scrollTop = el ? Math.max(0, el.offsetTop - 12) : 0; }, 120);
   scheduleSave(300);
-  toast(`✍️ 필기 ${n}쪽으로 옮겼습니다 — 글상자 위·옆에 펜으로 쓰면 됩니다`);
-};
+  toast(`✍️ 필기 ${at + 1}쪽${n > 1 ? `~${at + n}쪽` : ''}으로 옮겼습니다 — 글상자 위·옆에 펜으로 쓰면 됩니다`);
+}
 
 /* ----- 자동 저장: 쓰는 동안 1.2초 쉬면 저장, 닫을 때·앱을 내릴 때도 저장 ----- */
 function setSaveState(state) {
@@ -879,7 +899,9 @@ function saveMeeting({ final = false } = {}) {
 document.addEventListener('visibilitychange', () => { if (document.hidden && dlgMeeting.open) { saveMeeting(); flushInk(); } });
 window.addEventListener('pagehide', () => { if (dlgMeeting.open) { saveMeeting(); flushInk(); } });
 
+let inkViewPage = 0; // 필기 화면을 떠날 때 보던 쪽 (키보드 글 옮길 자리 '보던 쪽 뒤')
 function setTab(tab) {
+  if (fMeeting.dataset.tab === 'ink' && tab !== 'ink') inkViewPage = pad.currentPage();
   fMeeting.dataset.tab = tab;
   $$('.ed-top [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#sumToggle').classList.toggle('on', tab === 'sum' || !fMeeting.classList.contains('sum-collapsed') && wideScreen());
@@ -982,6 +1004,7 @@ async function openMeeting(id, preset = {}, find = '') {
   renderPrevBox();
   setInfoOpen(!id ? true : pref('jy-info-open', '0') === '1');
   setTab(id && m.content && !m.inkPages ? 'text' : pref('jy-ed-tab', 'ink'));
+  inkViewPage = 0;
   syncTxtMove();
   // 예전 버전에서 켜진 전체화면이 남아 있으면 끔 (상단 알림창이 안 내려오는 원인)
   try { if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); } catch { /* 무시 */ }

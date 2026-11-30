@@ -384,6 +384,8 @@ export class InkPad {
       if (reverse) this.pages.splice(a.at ?? this.pages.length - 1, 1);
       else this.pages.splice(a.at ?? this.pages.length, 0, { strokes: [] });
       this.renderPages();
+    } else if (a.type === 'pagemove') {
+      if (reverse) this.movePage(a.to, a.from, false); else this.movePage(a.from, a.to, false);
     } else if (a.type === 'pages') { // 글이 든 쪽 여러 개 (키보드 글 옮기기)
       if (reverse) this.pages.splice(a.at, a.list.length);
       else this.pages.splice(a.at, 0, ...a.list);
@@ -408,6 +410,22 @@ export class InkPad {
     return at;
   }
 
+  // from 쪽을 to 자리로 옮김 (▲▼). 옮긴 자리를 돌려줌, 못 옮기면 -1
+  movePage(from, to, record) {
+    this.commitText();
+    if (from === to || from < 0 || to < 0 || from >= this.pages.length || to >= this.pages.length) return -1;
+    const [pg] = this.pages.splice(from, 1);
+    this.pages.splice(to, 0, pg);
+    // 마지막으로 쓴 자리도 같은 쪽을 따라감
+    if (this.last) {
+      const p = this.last.p;
+      this.last.p = p === from ? to : (from < p && p <= to) ? p - 1 : (to <= p && p < from) ? p + 1 : p;
+    }
+    if (record) this.push({ type: 'pagemove', from, to });
+    this.renderPages();
+    this.changed();
+    return to;
+  }
   // 키보드 글을 at 쪽 앞에 새 쪽(들)로 넣음: 문단(빈 줄로 나뉨)마다 글상자 하나, 쪽이 차면 다음 쪽
   // → 그 위·사이에 펜으로 덧쓰기 가능. 넣은 쪽 수를 돌려줌 (되돌리기 한 번에 전부 빠짐)
   insertTextPages(text, at = 0, hook = null) {
@@ -459,11 +477,17 @@ export class InkPad {
     return ids;
   }
   // 지금 보고 있는 쪽의 보이는 위치에 넣고, 바로 옮기기·크기 조절 상태로
+  // 지금 화면 가운데에 걸친 쪽 번호 (필기 화면이 보일 때만 정확)
+  currentPage() {
+    const box = this.pagesEl.getBoundingClientRect();
+    let page = 0;
+    [...this.pagesEl.children].forEach((el, i) => { const r = el.getBoundingClientRect(); if (r.top <= box.top + box.height / 2) page = i; });
+    return page;
+  }
   insertImage(pid, w0 = 800, h0 = 600, { select = true } = {}) {
     const els = [...this.pagesEl.children];
     const box = this.pagesEl.getBoundingClientRect();
-    let page = 0;
-    els.forEach((el, i) => { const r = el.getBoundingClientRect(); if (r.top <= box.top + box.height / 2) page = i; });
+    const page = this.currentPage();
     const r = els[page]?.getBoundingClientRect();
     const k = Math.min(1, 700 / w0, 700 / h0);
     let w = w0 * k, h = h0 * k;
@@ -775,7 +799,10 @@ export class InkPad {
       const el = document.createElement('div');
       el.className = 'paper ink-page';
       const last = i === this.pages.length - 1;
-      el.innerHTML = `<canvas class="base"></canvas><canvas class="live"></canvas><span class="pno">${i + 1}</span>`
+      const n = this.pages.length;
+      // 오른쪽 아래 쪽 번호 + (쪽이 둘 이상이면) ▲ 앞으로 · ▼ 뒤로 쪽 옮기기
+      el.innerHTML = `<canvas class="base"></canvas><canvas class="live"></canvas>`
+        + `<span class="pno">${n > 1 ? `<button type="button" class="pg-mv" data-d="-1" title="이 쪽을 앞으로" ${i ? '' : 'disabled'}>▲</button>` : ''}<b>${i + 1}</b>${n > 1 ? `<button type="button" class="pg-mv" data-d="1" title="이 쪽을 뒤로" ${last ? 'disabled' : ''}>▼</button>` : ''}</span>`
         + `<button type="button" class="pg-ins" data-at="${i}" title="${i ? `${i}쪽과 ${i + 1}쪽 사이에` : '맨 앞에'} 빈 쪽 끼우기">＋ 쪽</button>`
         + (last ? `<button type="button" class="pg-ins end" data-at="${i + 1}" title="맨 뒤에 빈 쪽 추가">＋ 쪽</button>` : '');
       el.querySelectorAll('.pg-ins').forEach((b) => {
@@ -784,6 +811,14 @@ export class InkPad {
           e.stopPropagation();
           const at = this.addPage(true, +b.dataset.at);
           this.pagesEl.children[at]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        };
+      });
+      el.querySelectorAll('.pg-mv').forEach((b) => {
+        b.addEventListener('pointerdown', (e) => e.stopPropagation());
+        b.onclick = (e) => {
+          e.stopPropagation();
+          const to = this.movePage(i, i + +b.dataset.d, true);
+          if (to >= 0) this.pagesEl.children[to]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         };
       });
       this.pagesEl.appendChild(el);
