@@ -284,7 +284,7 @@ const saveScan = (c) => { try { localStorage.setItem(SCAN_KEY, JSON.stringify(c)
 const RDF_MAX = 10 * 1048576; // 폴더 자동 연결로 여는 파일 크기 상한 (계정별원장 기간 파일이 최대 약 8MB)
 async function rdfScan() {
   if (!rdf.dir || rdf.perm !== 'granted' || rdf.busy) return;
-  rdf.busy = true; rdf.msg = '폴더를 확인하는 중…'; renderFolder();
+  rdf.busy = true; rdf.msg = '폴더를 확인하는 중…'; rdf.list = null; renderFolder();
   try {
     const all = await walkXlsx(rdf.dir);
     const month = st.month;
@@ -334,7 +334,14 @@ async function rdfScan() {
       saveScan(cache);
     }
     const inVault = hits.filter((x) => have(x.f)).length;
-    rdf.msg = `${monthLabel(month)}: 폴더에서 이 달 파일 ${hits.length}개 · 보관함에 ${inVault}개${added.length ? ` (새로 ${added.length}개 넣음: ${added.map((x) => x.f.name).join(', ')})` : ''}${unknown.length ? ` · 보관함 자료에 쓰지 않는 파일이라 건너뜀 ${unknown.length}개: ${unknown.map((x) => x.f.name).join(', ')}` : ''}${failed.length ? ` · ⚠ 읽지 못한 파일 ${failed.length}개: ${failed.map((x) => x.f.name).join(', ')}` : ''}${big.length ? ` · ${Math.round(RDF_MAX / 1048576)}MB 넘는 큰 파일 ${big.length}개는 읽지 않음(Daily Report·거래처 Master 등)` : ''}${hits.some((x) => x.range) ? ' · 여러 달이 든 기간 파일 포함' : ''}`;
+    // 안내는 개수만, 파일 이름은 접어 두는 목록으로 (폰에서 글이 화면을 덮지 않게)
+    rdf.msg = `${monthLabel(month)}: 폴더에서 이 달 파일 ${hits.length}개 · 보관함에 ${inVault}개${added.length ? ` (새로 ${added.length}개 넣음)` : ''}${unknown.length ? ` · 쓰지 않는 파일 ${unknown.length}개 건너뜀` : ''}${failed.length ? ` · ⚠ 읽지 못한 파일 ${failed.length}개` : ''}${big.length ? ` · ${Math.round(RDF_MAX / 1048576)}MB 넘는 큰 파일 ${big.length}개 읽지 않음` : ''}${hits.some((x) => x.range) ? ' · 여러 달이 든 기간 파일 포함' : ''}`;
+    rdf.list = [
+      ['새로 넣음', added.map((x) => x.f.name)],
+      ['⚠ 읽지 못함', failed.map((x) => x.f.name)],
+      ['보관함 자료에 쓰지 않아 건너뜀', unknown.map((x) => x.f.name)],
+      [`${Math.round(RDF_MAX / 1048576)}MB 넘어 읽지 않음 (필요하면 아래에 직접 끌어다 넣기)`, big],
+    ].filter((g) => g[1].length);
   } catch (e) {
     rdf.msg = '⚠ 폴더를 읽지 못했습니다: ' + (e.message || e);
   } finally {
@@ -345,7 +352,7 @@ async function rdfScan() {
 function rdfHtml() {
   if (!rdf.dir) return `<div class="rd-fold"><div><b>📂 RD 폴더 연결</b><div class="muted sm">RD를 모아 두는 폴더(예: <code>업무\\0.RD</code>)를 한 번 고르면, 보관함을 열 때마다 하위 폴더에서 이름에 이 달(<code>_${st.month.slice(2, 4)}${st.month.slice(5)}</code>)이 든 파일을 자동으로 넣습니다.</div></div><button class="btn primary" id="rdfPick">RD 폴더 선택</button></div>`;
   if (rdf.perm !== 'granted') return `<div class="rd-fold"><div><b>📂 RD 폴더: ${esc(rdf.dir.name)}</b><div class="muted sm">브라우저를 새로 열면 보안상 한 번 허용이 필요합니다 (크롬이 '항상 허용'을 물으면 고르면 다음부터 자동).</div></div><span><button class="btn primary" id="rdfGrant">폴더 접근 허용</button> <button class="btn sm" id="rdfPick">다른 폴더</button></span></div>`;
-  return `<div class="rd-fold"><div><b>📂 ${esc(rdf.dir.name)}</b> <span class="muted sm">· 자동 연결됨 (하위 폴더 포함, 결과 폴더 제외)</span><div class="sm">${esc(rdf.msg || '')}</div></div><span><button class="btn sm" id="rdfRead" ${rdf.busy ? 'disabled' : ''}>다시 읽기</button> <button class="btn sm" id="rdfPick">다른 폴더</button></span></div>`;
+  return `<div class="rd-fold"><div><b>📂 ${esc(rdf.dir.name)}</b> <span class="muted sm">· 자동 연결됨 (하위 폴더 포함, 결과 폴더 제외)</span><div class="sm">${esc(rdf.msg || '')}</div>${rdf.msg && !rdf.busy && rdf.list && rdf.list.length ? `<details class="rdf-list sm"><summary>파일 목록 보기</summary>${rdf.list.map(([t, ns]) => `<div class="muted">${esc(t)} ${ns.length}개</div><ul>${ns.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`).join('')}</details>` : ''}</div><span><button class="btn sm" id="rdfRead" ${rdf.busy ? 'disabled' : ''}>다시 읽기</button> <button class="btn sm" id="rdfPick">다른 폴더</button></span></div>`;
 }
 async function initRdFolder() {
   if (!fsOk()) return;

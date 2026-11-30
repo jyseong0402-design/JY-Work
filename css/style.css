@@ -1280,6 +1280,13 @@ dialog.editor.drop-on .ed-note { outline: 3px dashed var(--primary); outline-off
 .nav .nav-theme:hover { opacity: 1; color: #fff; }
 .nav .nav-theme + .nav-ver { margin-top: 0; }
 @media (max-width: 760px) { .nav .nav-theme { display: none; } }
+/* 폰: 큰 버튼 글자가 화면보다 길면 줄바꿈 (가로로 밀려 하단 메뉴까지 넓어지던 문제) */
+@media (max-width: 760px) { .btn.big { white-space: normal; max-width: 100%; padding: 12px 18px; } }
+/* RD 폴더 연결: 파일 이름 목록은 접어 둠 */
+.rdf-list { margin-top: 6px; }
+.rdf-list summary { cursor: pointer; color: var(--primary); }
+.rdf-list ul { margin: 2px 0 6px; padding-left: 18px; }
+.rdf-list li { word-break: break-all; }
 @media (min-width: 761px) and (max-width: 1099px) { .nav .nav-theme { font-size: 11px; } }
 /* 수불재고 막대그래프 (HTML) */
 .st-bc { display: grid; grid-template-columns: 46px 1fr; grid-template-rows: 190px auto; column-gap: 6px; margin: 18px 0 8px; font-variant-numeric: tabular-nums; }
