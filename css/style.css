@@ -1324,6 +1324,7 @@ dialog.editor.drop-on .ed-note { outline: 3px dashed var(--primary); outline-off
 @media (max-width: 760px) { .st-bc-x.dense span:nth-child(even) { visibility: hidden; } }
 /* 🏠 홈 화면 구성 (설정에서 켜고 끄기) */
 [data-hw].hw-off { display: none !important; }
+.nav .nav-off { display: none !important; }
 .home-grid.no-cal, .home-grid.no-side { grid-template-columns: 1fr; }
 .home-grid.no-cal .home-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
 .home-grid.no-cal .home-side .card { margin-bottom: 0; }
