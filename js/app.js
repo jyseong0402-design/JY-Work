@@ -113,10 +113,21 @@ $('#homeWidgets')?.addEventListener('change', (e) => {
 });
 $('#homeWidgets')?.addEventListener('click', (e) => { if (e.target.id === 'hwReset') { try { localStorage.removeItem('jy-home'); } catch { /* 무시 */ } applyHome(); } });
 applyHome();
-// ☰ 왼쪽 메뉴 구성: 설정에서 끈 메뉴는 숨김 (이 기기 localStorage 'jy-navoff' = 숨긴 화면 목록). 홈·설정은 항상 보임
+// ☰ 왼쪽 메뉴 구성: 설정에서 끈 메뉴는 숨김. 홈·설정은 항상 보임
+// 저장 = store 'prefs' 항목 {id:'nav', off:[숨긴 화면]} → 로그인하면 탭·PC 동기화 (1.45.0의 이 기기 전용 'jy-navoff'는 처음 한 번 옮김)
 const NAV_W = [['meetings', '📝 메모'], ['board', '📋 월마감 현황'], ['kpi', '📊 베트남 KPI'], ['stock', '📦 베트남 수불재고'], ['rd', '📥 RD 보관함'], ['auto', '📊 자료생성']];
-const navOff = () => { try { const v = JSON.parse(localStorage.getItem('jy-navoff') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const navOff = () => { const v = store.find('prefs', 'nav')?.off; return Array.isArray(v) ? v : []; };
+const setNavOff = (off) => store.upsert('prefs', { id: 'nav', off: NAV_W.map(([k]) => k).filter((k) => off.has(k)) });
+try {
+  const old = JSON.parse(localStorage.getItem('jy-navoff') || 'null');
+  if (Array.isArray(old) && !store.find('prefs', 'nav')) setNavOff(new Set(old));
+  localStorage.removeItem('jy-navoff');
+} catch { /* 무시 */ }
+let navKey = null;
 function applyNav() {
+  const key = JSON.stringify(navOff());
+  if (key === navKey) return; // 다른 저장 때마다 다시 그리지 않음
+  navKey = key;
   const off = new Set(navOff());
   $$('.nav button[data-view]').forEach((b) => b.classList.toggle('nav-off', off.has(b.dataset.view)));
   // 묶음 안 메뉴가 모두 꺼지면 묶음(📈 베트남)도 숨김
@@ -129,11 +140,12 @@ $('#navItems')?.addEventListener('change', (e) => {
   if (!c) return;
   const off = new Set(navOff());
   if (c.checked) off.delete(c.dataset.navSet); else off.add(c.dataset.navSet);
-  try { localStorage.setItem('jy-navoff', JSON.stringify([...off])); } catch { /* 무시 */ }
+  setNavOff(off);
   applyNav();
 });
-$('#navItems')?.addEventListener('click', (e) => { if (e.target.id === 'navReset') { try { localStorage.removeItem('jy-navoff'); } catch { /* 무시 */ } applyNav(); } });
+$('#navItems')?.addEventListener('click', (e) => { if (e.target.id === 'navReset') { setNavOff(new Set()); applyNav(); } });
 applyNav();
+store.subscribe(() => applyNav()); // 다른 기기에서 바꾼 값이 들어오면 바로 반영
 // 화면 위 긴 설명 문구는 접어 두고 제목 옆 ⓘ로 펼침 (화면별로 펼침 상태 기억)
 (() => {
   const KEY = 'jy-desc-open';
