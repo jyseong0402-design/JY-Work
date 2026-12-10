@@ -14,9 +14,10 @@ export const TARGET_LS_PX = 34; // 화면에서 보이는 줄 간격 목표(px):
 // 쪽마다 줄 간격(ls, 논리 단위)을 기억합니다.
 // - 빈 쪽: 지금 화면 폭에 맞춰 약 34px 간격이 되도록 계산
 // - 글씨가 있는 쪽: 처음 정해진 간격을 유지 → 다른 기기·화면 방향에서도 글씨와 줄이 어긋나지 않음
-export function pageLs(page, scale) {
+// - 빈 쪽이라도 같은 메모에 이미 쓴 쪽이 있으면(ref) 그 간격을 따름 → 쪽마다 들쑥날쑥하지 않음
+export function pageLs(page, scale, ref = 0) {
   if (!page.strokes.length || !page.ls) {
-    if (!page.strokes.length) page.ls = Math.round((TARGET_LS_PX / scale) * 10) / 10;
+    if (!page.strokes.length) page.ls = ref || Math.round((TARGET_LS_PX / scale) * 10) / 10;
     else page.ls = LINE;
   }
   return page.ls;
@@ -429,6 +430,13 @@ export class InkPad {
     this.changed();
     return to;
   }
+  // i 쪽 근처의 이미 쓴 쪽 줄 간격 (앞쪽 우선, 없으면 뒤쪽). 쓴 쪽이 없으면 0
+  refLs(i) {
+    const ok = (p) => p && p.strokes.length && p.ls;
+    for (let j = Math.min(i, this.pages.length) - 1; j >= 0; j--) if (ok(this.pages[j])) return this.pages[j].ls;
+    for (let j = i; j < this.pages.length; j++) if (ok(this.pages[j])) return this.pages[j].ls;
+    return 0;
+  }
   // i 쪽을 지움 (🗑). 쪽이 하나뿐이면 안 지움. 되돌리기로 그 쪽 내용 그대로 복구
   deletePage(i) {
     this.commitText();
@@ -448,8 +456,9 @@ export class InkPad {
   insertTextPages(text, at = 0, hook = null) {
     this.commitText();
     // 새 쪽 줄 간격(ls)에 글줄을 맞춤: 한 줄 = 줄 칸 하나, 빨간 여백선 오른쪽에서 시작, 문단 사이 한 칸
-    const ls = this.scale ? Math.round((TARGET_LS_PX / this.scale) * 10) / 10 : LINE;
-    const fs = Math.round((ls / TXT_LH) * 10) / 10, x = Math.round(ls * 2.6), w = PAGE_W - x - Math.round(ls * 0.6);
+    // 메모에 이미 쓴 쪽이 있으면 그 줄 간격을 따름 → 쪽마다 줄 간격이 달라지지 않음
+    const ls = this.refLs(at) || (this.scale ? Math.round((TARGET_LS_PX / this.scale) * 10) / 10 : LINE);
+    const fs =Math.round((ls / TXT_LH) * 10) / 10, x = Math.round(ls * 2.6), w = PAGE_W - x - Math.round(ls * 0.6);
     const top = ls, bottom = Math.floor(PAGE_H / ls) * ls - ls, gap = ls;
     const c = this.tool.c;
     const paras = String(text || '').replace(/\r/g, '').split(/\n\s*\n/).map((p) => p.replace(/\s+$/, '')).filter((p) => p.trim());
@@ -862,7 +871,7 @@ export class InkPad {
     [...this.pagesEl.children].forEach((el, i) => {
       el.style.width = cssW + 'px';
       el.style.height = PAGE_H * this.scale + 'px';
-      setPaperVars(el, this.scale, pageLs(this.pages[i], this.scale));
+      setPaperVars(el, this.scale, pageLs(this.pages[i], this.scale, this.refLs(i)));
       el.querySelectorAll('canvas').forEach((cv) => {
         cv.width = Math.round(cssW * this.dpr);
         cv.height = Math.round(PAGE_H * this.scale * this.dpr);
