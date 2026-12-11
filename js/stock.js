@@ -8,6 +8,7 @@
 // 뽑은 숫자는 store 'stock' 항목(기준일별 하나)으로 저장 → 탭·PC 동기화. 원본 파일은 기기 밖으로 보내지 않음
 import { store } from './store.js';
 import { readExtra, extraFindings, extraReport, extraHtml, lossNow, eventDays, storeOpen } from './stockx.js';
+import { readReportPack, renderReport, stopReport } from './stockrep.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -189,8 +190,11 @@ export async function parseStockFile(buf, fileName) {
   const date = rep.date || ymd(new Date());
   // 1.39.0~ 점포 월·주간, 직납 미납, 로스 유형별, 증정, 행사 (stockx.js)
   const x = await readExtra(read, date);
+  // 1.46.0~ 📑 보고서 보기용 (daily report 5개·점포 일간·daily 재고보고)
+  let r = null;
+  try { r = await readReportPack(book, date); } catch (err) { console.warn('보고서 읽기', err); }
   return {
-    x,
+    x, r,
     id: 'st' + date.replace(/-/g, ''),
     date, file: fileName, loadedAt: new Date().toISOString(),
     kpi: rep.kpi, total: rep.total || null, ch: rep.ch, dayHeads: rep.dayHeads || [], days: rep.days.filter((x) => x.d <= date),
@@ -522,12 +526,13 @@ export function stockHomeSummary() {
 }
 
 /* ---------------- 화면 ---------------- */
-const ui = { id: null, toast: null };
+const ui = { id: null, toast: null, mode: (() => { try { return localStorage.getItem('jy-stmode') === 'rep' ? 'rep' : 'ana'; } catch { return 'ana'; } })() };
 function refresh() {
   const items = list();
   const sel = $('#stSel');
   if (!items.length) {
     sel.hidden = true;
+    $('#stMode').hidden = true;
     $('#stBody').innerHTML = '<div class="card empty">📂 수불재고 파일(수불재고_(베트남팀)_MMDD.xlsx)을 불러오면 매출 진도·채널·SKU 주간 판매·창고 재고·로스를 분석합니다.<br><small class="muted">파일은 이 기기에서만 읽고, 뽑아낸 숫자만 저장·동기화합니다.</small></div>';
     return;
   }
@@ -536,7 +541,11 @@ function refresh() {
   sel.innerHTML = items.map((x) => `<option value="${x.id}" ${x.id === ui.id ? 'selected' : ''}>${md(x.date)} 기준 · ${esc(x.file || '')}</option>`).join('');
   const s = items.find((x) => x.id === ui.id);
   const ta = document.activeElement?.id === 'stNote'; // 메모 입력 중엔 다시 그리지 않음
-  if (!ta) render($('#stBody'), s);
+  $('#stMode').hidden = false;
+  $('#stMode').querySelectorAll('[data-m]').forEach((b) => b.classList.toggle('on', b.dataset.m === ui.mode));
+  if (ta) return;
+  if (ui.mode === 'rep') renderReport($('#stBody'), s);
+  else { stopReport(); render($('#stBody'), s); }
 }
 
 export function initStock({ toast } = {}) {
@@ -544,6 +553,7 @@ export function initStock({ toast } = {}) {
   const inp = $('#stIn');
   $('#stLoad').onclick = () => inp.click();
   $('#stSel').onchange = (e) => { ui.id = e.target.value; refresh(); };
+  $('#stMode').onclick = (e) => { const b = e.target.closest('[data-m]'); if (!b) return; ui.mode = b.dataset.m; try { localStorage.setItem('jy-stmode', ui.mode); } catch { /* */ } refresh(); };
   inp.onchange = async () => {
     const f = inp.files[0];
     inp.value = '';
