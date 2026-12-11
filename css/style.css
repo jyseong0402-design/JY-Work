@@ -1482,3 +1482,26 @@ dialog.editor.drop-on .ed-note { outline: 3px dashed var(--primary); outline-off
 .sr-t tr.sr-more { display: none; }
 .sr-all .sr-t tr.sr-more { display: table-row; }
 .sr-moreBtn { margin: 6px 0 0; }
+/* (1.47.0) 날짜가 아래로 가는 표 · 평균 줄 · 매장별 로스 */
+.sr-t tr.sr-last th, .sr-t tr.sr-last td { background: var(--primary-soft); font-weight: 700; }
+.sr-t tr.sr-last th small { font-weight: 400; color: var(--muted); }
+.sr-t .sr-colTot { font-weight: 700; }
+.sr-t tr.sr-foot-row th, .sr-t tr.sr-foot-row td { background: var(--bg); font-size: 12.5px; }
+.sr-t tbody tr:not(.sr-foot-row) + tr.sr-foot-row th, .sr-t tbody tr:not(.sr-foot-row) + tr.sr-foot-row td { border-top: 2px solid var(--line); }
+.sr-t td.sr-max { font-weight: 700; color: var(--danger); }
+.sr-t td.sr-l { text-align: left; white-space: nowrap; }
+.sr-det { margin: 6px 0; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; }
+.sr-det > summary { cursor: pointer; padding: 9px 2px; font-weight: 600; font-size: 14px; }
+.sr-det[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.sr-det .tbl-wrap { margin-bottom: 8px; }
+/* 분석 보기도 같은 모양 */
+.kt tr.st-last th, .kt tr.st-last td { background: var(--primary-soft); font-weight: 700; }
+.kt tr.st-last th small { font-weight: 400; color: var(--muted); }
+.kt tr.st-open th, .kt tr.st-open td { color: var(--muted); }
+.kt tr.st-foot th, .kt tr.st-foot td { background: var(--bg); font-size: 12.5px; }
+.kt tbody tr:not(.st-foot) + tr.st-foot th, .kt tbody tr:not(.st-foot) + tr.st-foot td, .kt tr:not(.st-foot) + tr.st-foot th, .kt tr:not(.st-foot) + tr.st-foot td { border-top: 2px solid var(--line); }
+.kt th.st-colgrp { text-align: center; border-bottom: 1px solid var(--line); }
+.st-det { margin: 6px 0; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; }
+.st-det > summary { cursor: pointer; padding: 9px 2px; font-weight: 600; font-size: 14px; }
+.st-det[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.kt .st-colTot { font-weight: 700; }

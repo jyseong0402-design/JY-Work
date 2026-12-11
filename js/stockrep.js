@@ -18,6 +18,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const md = (s) => { const [, m, d] = String(s).split('-'); return `${+m}/${+d}`; };
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
 const wdOf = (s) => WD[new Date(s + 'T00:00:00Z').getUTCDay()];
+const addDaysStr = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return ymd(d); };
 
 export const REP_SHEETS = {
   all: /^1\s*daily\s*report\s*\(\s*일자별\s*품목실적/i,
@@ -27,6 +28,7 @@ export const REP_SHEETS = {
   farmer: /^daily\s*report\s*\(\s*파머\s*\)/i,
   storeD: /^1-3\s*점포별\s*일간/,
   inv: /^daily\s*재고보고\s*$/,
+  master: /^Master\s*발주\s*,\s*출고\s*,\s*직납\s*매출/i,
 };
 const CH_NAMES = { all: '전체', spec: '롯데 특정', lotteD: '롯데 직납', emart: '이마트', farmer: '파머' };
 
@@ -186,6 +188,51 @@ function readInv(g) {
   return out.rows.length ? out : null;
 }
 
+// 매장별 직납 로스: 'Master발주,출고,직납 매출'(57MB) 원본 줄을 주 × 매장으로 합침
+//  '2-3 직납로스 매장별 분류'는 A1에 손으로 고른 한 주만, '2-4 거래처별'은 9월 초에 멈춰 있어서 원본에서 직접 계산
+//  3행 머리글로 열 찾기: year · 발주일 자(주차) · 거래처 · 거래처 2(매장) · 분류 2(품목) · direct/indirect · 입고 물량 · 폐기물량(kg)
+function readStoreLoss(xml, sst, date, curWk, keep = 9) {
+  const want = { year: /^year$/i, wk: /^발주일\s*자$/, ch: /^거래처$/, st: /^거래처\s*2$/, it: /^분류\s*2$/, di: /^direct\/indirect$/i, inKg: /^입고\s*물량$/, loss: /^폐기물량$/ };
+  const pos = {};
+  const y = +date.slice(0, 4);
+  const acc = new Map(); // key ch|st → {ch, n, wk: Map(wk → [in, loss]), items: Map(wk → Map(item → loss))}
+  const rowRe = /<row [^>]*?r="(\d+)"[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g;
+  const cRe = /<c r="([A-Z]+)\d+"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+  const cell = (c) => { const t = (c[2].match(/\bt="(\w+)"/) || [])[1] || ''; const v = ((c[3] || '').match(/<v>([^<]*)<\/v>/) || [])[1]; if (v === undefined) return undefined; return t === 's' ? sst[+v] : t === 'str' ? unxml(v) : +v; };
+  let m, ready = false, maxC = 0;
+  while ((m = rowRe.exec(xml))) {
+    if (!m[2]) continue;
+    const r = +m[1];
+    if (!ready) {
+      if (r > 6) return null;
+      const row = new Map(); let c; cRe.lastIndex = 0;
+      while ((c = cRe.exec(m[2]))) { const v = cell(c); if (v !== undefined) row.set(colNum(c[1]), String(v).replace(/\s+/g, ' ').trim()); }
+      for (const [k, re] of Object.entries(want)) if (!pos[k]) for (const [col, t] of row) if (re.test(t)) { pos[k] = col; break; }
+      if (Object.keys(want).every((k) => pos[k])) { ready = true; maxC = Math.max(...Object.values(pos)); }
+      continue;
+    }
+    const v = {}; let c; cRe.lastIndex = 0;
+    while ((c = cRe.exec(m[2]))) { const col = colNum(c[1]); if (col > maxC) break; for (const k in pos) if (pos[k] === col) v[k] = cell(c); }
+    if (String(v.di || '').toLowerCase() !== 'direct' || v.year !== y || !isInt(v.wk) || (curWk && v.wk > curWk)) continue;
+    const inKg = num(v.inKg), loss = num(v.loss);
+    if (!inKg && !loss) continue;
+    const ch = String(v.ch || '').trim(), n = String(v.st || '').trim() || ch;
+    const key = ch + '|' + n;
+    let o = acc.get(key); if (!o) acc.set(key, (o = { ch, n, wk: new Map(), items: new Map() }));
+    const w = o.wk.get(v.wk) || [0, 0]; w[0] += inKg; w[1] += loss; o.wk.set(v.wk, w);
+    if (loss) { const it = String(v.it || '').trim() || '기타'; const im = o.items.get(v.wk) || new Map(); im.set(it, (im.get(it) || 0) + loss); o.items.set(v.wk, im); }
+  }
+  if (!ready || !acc.size) return null;
+  const weeks = [...new Set([...acc.values()].flatMap((o) => [...o.wk.keys()]))].sort((a, b) => a - b).slice(-keep);
+  const itemNames = [...new Set([...acc.values()].flatMap((o) => weeks.flatMap((wk) => [...(o.items.get(wk)?.keys() || [])])))];
+  const stores = [...acc.values()].map((o) => ({
+    ch: o.ch, n: o.n,
+    w: weeks.map((wk) => { const x = o.wk.get(wk) || [0, 0]; return [r1(x[0]), r1(x[1])]; }),
+    it: weeks.map((wk) => itemNames.map((nm) => r1(o.items.get(wk)?.get(nm) || 0))),
+  })).filter((o) => o.w.some((x) => x[0] || x[1]));
+  return { weeks, items: itemNames, stores };
+}
+
 export async function readReportPack(book, date) {
   const r = { ch: [] };
   const pick = (re) => book.sheets.find((s) => re.test(s.name));
@@ -204,6 +251,16 @@ export async function readReportPack(book, date) {
   }
   try { const g = await lean(REP_SHEETS.storeD, 60); if (g) r.storeD = readStoreDaily(g, date); else miss.push('1-3 점포별 일간매출'); } catch (err) { console.warn('보고서 점포 일간', err); }
   try { const g = await lean(REP_SHEETS.inv, 16); if (g) r.inv = readInv(g); if (!r.inv) miss.push('daily 재고보고'); } catch (err) { console.warn('보고서 재고', err); }
+  try {
+    const sh = pick(REP_SHEETS.master);
+    // 기준일이 든 주 (그 뒤 주는 발주 예정이라 뺌)
+    const wks = r.ch[0]?.weeks || [];
+    const y = +date.slice(0, 4);
+    const cw = wks.find((w) => { const e = weekEnd(w.lab, y); return e && e >= date && addDaysStr(e, -6) <= date; });
+    if (sh) r.storeLoss = readStoreLoss(await book.zip.file(sh.path).async('string'), book.sst, date, cw ? cw.wk : 0);
+    if (!r.storeLoss) miss.push('Master발주,출고,직납 매출(매장별 로스)');
+    else r.storeLoss.cur = cw ? cw.wk : 0;
+  } catch (err) { console.warn('보고서 매장별 로스', err); }
   r.missing = miss;
   return r;
 }
@@ -348,7 +405,7 @@ const tipRows = (title, rows) => `<b>${esc(title)}</b>${rows.map(([c, n, v]) => 
 
 /* ---------- 상태 ---------- */
 const LS = 'jy-strep';
-const st = (() => { try { return { tab: 'sales', ch: 'all', per: 'd', met: 's', sper: 'w', ...JSON.parse(localStorage.getItem(LS) || '{}') }; } catch { return { tab: 'sales', ch: 'all', per: 'd', met: 's', sper: 'w' }; } })();
+const st = (() => { try { return { tab: 'sales', ch: 'all', per: 'd', met: 's', sper: 'w', lby: 'type', ...JSON.parse(localStorage.getItem(LS) || '{}') }; } catch { return { tab: 'sales', ch: 'all', per: 'd', met: 's', sper: 'w' }; } })();
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(st)); } catch { /* */ } };
 const seg = (key, opts) => `<div class="seg sr-seg" data-k="${key}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${st[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
 
@@ -429,29 +486,51 @@ function storeTab(s, r) {
   else if (st.sper === 'd' && r.storeD) { data = r.storeD; periods = data.days.slice(-31).map((d) => ({ lab: md(d.d), full: `${md(d.d)} (${wdOf(d.d)})`, v: d.v })); }
   const ctl = `<div class="sr-ctl">${seg('sper', [['d', '일'], ['w', '주'], ['m', '월']])}</div>`;
   if (!data || !periods.length) return ctl + '<p class="muted">이 기간의 점포 시트를 읽지 못했습니다. (일별은 파일을 다시 불러오면 생깁니다)</p>';
-  const cols = data.cols;
-  const grps = cols.map((c, i) => ({ ...c, i })).filter((c) => c.k === 'grp' && periods.some((p) => num(p.v[c.i])));
+  const cols = data.cols.map((c, i) => ({ ...c, i }));
+  const grps = cols.filter((c) => c.k === 'grp' && periods.some((p) => num(p.v[c.i])));
   const spec = {
     labels: periods.map((p) => p.lab), hi: periods.length - 1, unit: '백만원', fmt: f1, h: 240, open: (() => { const o = periods.findIndex((p) => p.open); return o >= 0 ? o : undefined; })(), xw: st.sper === 'd' ? 30 : 40,
     lines: grps.map((g, j) => ({ name: g.n, color: COL(j), vals: periods.map((p) => num(p.v[g.i]) / 1e6) })),
     aria: '채널별 점포 매출',
     tip: (i) => tipRows(periods[i].full, grps.map((g, j) => [COL(j), g.n, mil(periods[i].v[g.i])])),
   };
-  const show = periods.slice(-6);
   const done = periods.filter((p) => !p.open);
   const a = done[done.length - 1], b = done[done.length - 2], c3 = done[done.length - 3];
   const falling = (i) => a && b && c3 && a.v[i] < b.v[i] && b.v[i] < c3.v[i] && a.v[i] > 0;
-  const rowsHtml = grps.map((g) => {
-    const kids = cols.map((c, i) => ({ ...c, i })).filter((c) => c.k === 'store' && c.g === g.n && show.some((p) => num(p.v[c.i])));
-    const row = (c, cls) => `<tr class="${cls}${falling(c.i) ? ' sr-fall' : ''}"><th>${cls === 'sr-g' ? '' : '　'}${esc(c.n)}${falling(c.i) ? ' <small title="최근 3기간 연속 감소">⚠ 연속 감소</small>' : ''}</th>${show.map((p) => `<td>${num(p.v[c.i]) ? mil(p.v[c.i]) : '-'}</td>`).join('')}${a && b ? chgTd(a.v[c.i], b.v[c.i]) : '<td>-</td>'}</tr>`;
-    return row(g, 'sr-g') + kids.map((k) => row(k, '')).join('');
-  }).join('');
+  const W = st.sper === 'w' ? x.storeW : null;
+  const avg5 = W?.avg5, avgP = W?.avgP?.v && W.avgP.from ? W.avgP : null;
+  const per = st.sper === 'm' ? '월' : st.sper === 'w' ? '주' : '일';
+  // 표: 기간이 아래로(최근이 위), 채널·점포는 옆으로. 맨 아래 = 직전 대비·평균 줄
+  const rows = [...periods].reverse();
+  const LIM = 8;
+  const chgS = (c, x1, x0) => (c.k === 'store' && num(x0) < 100000 ? '<td>-</td>' : chgTd(x1, x0)); // 점포 기준값이 0.1백만원 미만이면 % 생략(작은 값끼리 +400% 같은 소음)
+  const vt = (cs, first) => {
+    const head = `<tr><th>${first}</th>${cs.map((c) => `<th${c.k === 'top' ? ' class="sr-colTot"' : ''}>${esc(c.n)}${c.k === 'store' && falling(c.i) ? ' <small class="sr-dn" title="다 끝난 최근 3기간 연속 감소">⚠</small>' : ''}</th>`).join('')}</tr>`;
+    const body = rows.map((p, idx) => `<tr class="${[p.open ? 'sr-open' : '', p === a ? 'sr-last' : '', idx >= LIM ? 'sr-more' : ''].filter(Boolean).join(' ')}"><th>${esc(p.full)}${p === a ? ' <small>◀ 지난' + per + '</small>' : ''}</th>${cs.map((c) => `<td${c.k === 'top' ? ' class="sr-colTot"' : ''}>${num(p.v[c.i]) ? mil(p.v[c.i]) : '-'}</td>`).join('')}</tr>`).join('');
+    const foot = [
+      a && b ? `<tr class="sr-foot-row"><th>지난${per} 직전 대비</th>${cs.map((c) => chgS(c, a.v[c.i], b.v[c.i])).join('')}</tr>` : '',
+      avg5 ? `<tr class="sr-foot-row"><th>최근 5주 평균</th>${cs.map((c) => `<td>${num(avg5[c.i]) ? mil(avg5[c.i]) : '-'}</td>`).join('')}</tr>` : '',
+      avg5 && a ? `<tr class="sr-foot-row"><th>지난주 vs 5주 평균</th>${cs.map((c) => chgS(c, a.v[c.i], avg5[c.i])).join('')}</tr>` : '',
+      avgP ? `<tr class="sr-foot-row"><th>w${avgP.from}~w${avgP.to} 평균</th>${cs.map((c) => `<td>${num(avgP.v[c.i]) ? mil(avgP.v[c.i]) : '-'}</td>`).join('')}</tr>` : '',
+    ].join('');
+    return `<div class="tbl-wrap"><table class="kt sr-t sr-vt"><thead>${head}</thead><tbody>${body}${foot}</tbody></table></div>`;
+  };
   const topI = cols.findIndex((c) => c.k === 'top' && /전체|^total/i.test(c.n));
-  const ti = topI >= 0 ? topI : -1;
-  const summary = a ? `${esc(a.full)} 전체 <b>${ti >= 0 ? mil(a.v[ti]) : '-'}백만원</b>${b && ti >= 0 ? ` · 직전 대비 <b>${chgTxt(a.v[ti], b.v[ti])}</b>` : ''}${(() => { const f = cols.map((c, i) => ({ ...c, i })).filter((c) => c.k === 'store' && falling(c.i)); return f.length ? ` · 3기간 연속 감소 <b class="sr-dn">${f.length}곳</b>` : ''; })()}` : '';
+  const ti = topI;
+  const fallN = cols.filter((c) => c.k === 'store' && falling(c.i)).length;
+  const summary = a ? `${esc(a.full)} 전체 <b>${ti >= 0 ? mil(a.v[ti]) : '-'}백만원</b>${b && ti >= 0 ? ` · 직전 대비 <b>${chgTxt(a.v[ti], b.v[ti])}</b>` : ''}${avg5 && ti >= 0 ? ` · 최근 5주 평균 ${mil(avg5[ti])} 대비 <b>${chgTxt(a.v[ti], avg5[ti])}</b>` : ''}${fallN ? ` · 3기간 연속 감소 <b class="sr-dn">${fallN}곳</b>` : ''}` : '';
+  const chanTbl = vt([...(ti >= 0 ? [cols[ti]] : []), ...grps], `채널 (백만원)`);
+  const storeTbls = grps.map((g) => {
+    const kids = cols.filter((c) => c.k === 'store' && c.g === g.n && periods.some((p) => num(p.v[c.i])));
+    if (!kids.length) return '';
+    const warn = kids.filter((c) => falling(c.i)).length;
+    return `<details class="sr-det"${warn ? ' open' : ''}><summary>${esc(g.n)} 점포 ${kids.length}곳${warn ? ` <b class="sr-dn">⚠ 연속 감소 ${warn}곳</b>` : ''}</summary>${vt(kids, `${esc(g.n)} (백만원)`)}</details>`;
+  }).join('');
   return `${ctl}<p class="sr-sum">${summary}</p>${chartBox(spec)}
-    <div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>채널 · 점포 (백만원)</th>${show.map((p) => `<th>${esc(p.lab)}${p.open ? '<br><small>(진행 중)</small>' : ''}</th>`).join('')}<th>직전 대비<br><small>다 끝난 기간</small></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
-    <p class="muted sm sr-foot">원본: ${st.sper === 'm' ? "'1-1 점포별 월매출'" : st.sper === 'w' ? "'1-2 점포별 주간매출'" : "'1-3 점포별 일간매출'(발주일 기준)"} · 표는 최근 6${st.sper === 'm' ? '개월' : st.sper === 'w' ? '주' : '일'} · ⚠ = 다 끝난 최근 3기간 연속 감소</p>`;
+    <h4 class="sr-h4">채널별</h4>${chanTbl}
+    ${periods.length > LIM ? `<button type="button" class="btn sm sr-moreBtn" data-n="${periods.length}">▾ 전체 ${periods.length}개 보기</button>` : ''}
+    <h4 class="sr-h4">점포별 <small class="muted">채널을 누르면 펼침 · 연속 감소 점포가 있으면 펼쳐져 있음</small></h4>${storeTbls}
+    <p class="muted sm sr-foot">원본: ${st.sper === 'm' ? "'1-1 점포별 월매출'" : st.sper === 'w' ? "'1-2 점포별 주간매출'(최근 5주 평균·특정 기간 평균은 시트 2~3행)" : "'1-3 점포별 일간매출'(발주일 기준)"} · ⚠ = 다 끝난 최근 3기간 연속 감소 · 흐린 줄 = 진행 중</p>`;
 }
 
 /* ---------- ③ 발주-입고 ---------- */
@@ -481,34 +560,49 @@ function orderTab(s) {
 }
 
 /* ---------- ④ 로스 ---------- */
-function lossTab(s) {
-  const LT = s.x?.lossType, LD = s.x?.lossDirect;
-  if (!LT && !LD) return '<p class="muted">로스 시트를 읽지 못했습니다.</p>';
+function lossTab(s, r) {
+  const LT = s.x?.lossType, LD = s.x?.lossDirect, SL = r?.storeLoss;
+  if (!LT && !LD && !SL) return '<p class="muted">로스 시트를 읽지 못했습니다.</p>';
   const curM = +s.date.slice(5, 7);
+  const tg = LD?.target || 0.03;
   let html = '';
   if (LT) {
     const ms = Object.keys(LT.months).map(Number).sort((a, b) => a - b);
     const TY = [['direct', '직납'], ['wh', '창고'], ['spec', '특정 폐기'], ['oneplus', '특정 1+1']];
+    const byItem = st.lby === 'item';
+    const openM = ms.indexOf(curM) >= 0 ? ms.indexOf(curM) : undefined;
     const spec = {
-      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: 'kg', open: ms.indexOf(curM) >= 0 ? ms.indexOf(curM) : undefined, fmt: f0, totals: false, h: 230,
-      stacks: TY.filter(([k]) => k !== 'oneplus').map(([k, n], j) => ({ name: n, color: COL(j), vals: ms.map((m) => num(LT.months[m][k]?.loss)) })), // 1+1은 합계에 안 들어가서 막대에서 뺌(표에만)
-      aria: '월별 유형별 로스 kg',
-      tip: (i) => { const o = LT.months[ms[i]]; return tipRows(`${ms[i]}월${ms[i] === curM ? ' (진행 중)' : ''}`, [...TY.map(([k, n], j) => [COL(j), n, `${f0(o[k]?.loss)}kg`]), [null, '로스율(1+1 제외)', pc1(o.rate)]]); },
+      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: 'kg', open: openM, fmt: f0, totals: false, h: 230,
+      stacks: byItem
+        ? LT.items.map((n, j) => ({ name: n, color: COL(j), vals: ms.map((m) => num(LT.months[m].items?.[j])) }))
+        : TY.filter(([k]) => k !== 'oneplus').map(([k, n], j) => ({ name: n, color: COL(j), vals: ms.map((m) => num(LT.months[m][k]?.loss)) })), // 1+1은 합계에 안 들어가서 막대에서 뺌(표에만)
+      aria: byItem ? '월별 품목별 로스 kg' : '월별 유형별 로스 kg',
+      tip: (i) => { const o = LT.months[ms[i]]; const t = `${ms[i]}월${ms[i] === curM ? ' (진행 중)' : ''}`; return byItem ? tipRows(t, [[null, '합계', `${f0(o.total)}kg`], ...LT.items.map((n, j) => [COL(j), n, `${f1(o.items?.[j])}kg`]).filter((x) => x[2] !== '0.0kg')]) : tipRows(t, [...TY.map(([k, n], j) => [k === 'oneplus' ? null : COL(j), n, `${f0(o[k]?.loss)}kg${o[k]?.rate ? ` (${pc1(o[k].rate)})` : ''}`]), [null, '로스율(1+1 제외)', pc1(o.rate)]]); },
     };
     const rateSpec = {
-      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: '로스율 %', open: ms.indexOf(curM) >= 0 ? ms.indexOf(curM) : undefined, fmt: f1, h: 180, minAuto: false,
-      lines: [{ name: '전체 로스율 (1+1 제외)', color: 'var(--sr1)', vals: ms.map((m) => LT.months[m].rate * 100) }],
-      refs: LD?.target ? [{ v: LD.target * 100, label: `직납 목표 ${f0(LD.target * 100)}%` }] : [],
-      aria: '월별 로스율',
-      tip: (i) => tipRows(`${ms[i]}월`, [[null, '로스', `${f0(LT.months[ms[i]].total)}kg / 물량 ${f0(LT.months[ms[i]].qty)}kg`], [null, '로스율', pc1(LT.months[ms[i]].rate)]]),
+      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: '로스율 %', open: openM, fmt: f1, h: 190,
+      lines: [
+        { name: '전체 (1+1 제외)', color: 'var(--sr1)', vals: ms.map((m) => LT.months[m].rate * 100) },
+        { name: '직납', color: 'var(--sr2)', vals: ms.map((m) => (LT.months[m].direct?.rate ? LT.months[m].direct.rate * 100 : null)) },
+        { name: '특정 폐기', color: 'var(--sr3)', vals: ms.map((m) => (LT.months[m].spec?.rate ? LT.months[m].spec.rate * 100 : null)) },
+      ],
+      refs: [{ v: tg * 100, label: `직납 목표 ${f0(tg * 100)}%` }],
+      aria: '월별 유형별 로스율',
+      tip: (i) => { const o = LT.months[ms[i]]; return tipRows(`${ms[i]}월`, [[null, '전체', `${pc1(o.rate)} (${f0(o.total)} / ${f0(o.qty)}kg)`], ...TY.filter(([k]) => o[k]?.rate).map(([k, n]) => [null, n, `${pc1(o[k].rate)} (${f0(o[k].loss)} / ${f0(o[k].qty)}kg)`])]); },
     };
     const cur = LT.months[curM], prev = LT.months[curM - 1];
-    html += `<p class="sr-sum">${cur ? `${curM}월(진행 중) 로스 <b>${f0(cur.total)}kg</b> · 물량 대비 <b>${pc1(cur.rate)}</b>${prev ? ` · 전월 ${pc1(prev.rate)}` : ''}${cur.oneplus?.loss ? ` · 1+1 ${f0(cur.oneplus.loss)}kg 별도` : ''}` : ''}</p>
-      <h4 class="sr-h4">월별 유형별 로스 (kg) <small class="muted">직납 + 창고 + 특정 폐기 = 합계, 1+1은 표에만</small></h4>${chartBox(spec)}
-      <h4 class="sr-h4">월별 로스율</h4>${chartBox(rateSpec)}
-      <div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>월</th>${TY.map(([, n], j) => `<th><i class="sw" style="background:${COL(j)}"></i>${n}</th>`).join('')}<th>합계<br><small>1+1 제외</small></th><th>판매 물량</th><th>로스율</th></tr></thead><tbody>
-      ${[...ms].reverse().map((m) => { const o = LT.months[m]; return `<tr${m === curM ? ' class="sr-open"' : ''}><th>${m}월${m === curM ? ' (진행 중)' : ''}</th>${TY.map(([k]) => `<td>${o[k]?.loss ? f0(o[k].loss) : '-'}</td>`).join('')}<td><b>${f0(o.total)}</b></td><td>${f0(o.qty)}</td><td>${pc1(o.rate)}</td></tr>`; }).join('')}</tbody></table></div>`;
-    if (cur && LT.items?.length) html += `<h4 class="sr-h4">${curM}월 품목별 로스 (kg)</h4><div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>유형</th>${LT.items.map((n) => `<th>${esc(n)}</th>`).join('')}</tr></thead><tbody>
+    const cell = (o, k) => (o[k]?.loss ? `${f0(o[k].loss)}${o[k].rate ? `<br><small class="${k === 'direct' && o[k].rate > tg ? 'sr-dn' : 'muted'}">${pc1(o[k].rate)}</small>` : ''}` : '-');
+    html += `<p class="sr-sum">${cur ? `${curM}월(진행 중) 로스 <b>${f0(cur.total)}kg</b> · 물량 대비 <b>${pc1(cur.rate)}</b>${prev ? ` · 전월 ${pc1(prev.rate)}` : ''} · 직납 ${pc1(cur.direct?.rate)}(목표 ${f0(tg * 100)}%) · 특정 폐기 ${pc1(cur.spec?.rate)}${cur.oneplus?.loss ? ` · 1+1 ${f0(cur.oneplus.loss)}kg 별도` : ''}` : ''}</p>
+      <div class="sr-ctl">${seg('lby', [['type', '유형별'], ['item', '품목별']])}</div>
+      <h4 class="sr-h4">월별 ${byItem ? '품목별' : '유형별'} 로스 (kg) <small class="muted">${byItem ? '직납 + 창고 + 특정 폐기, 1+1 제외' : '직납 + 창고 + 특정 폐기 = 합계, 1+1은 표에만'}</small></h4>${chartBox(spec)}
+      <h4 class="sr-h4">월별 로스율 <small class="muted">유형마다 그 유형 물량 대비</small></h4>${chartBox(rateSpec)}
+      <h4 class="sr-h4">월별 유형별 (kg · 물량 대비 %)</h4>
+      <div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>월</th>${TY.map(([, n], j) => `<th>${j < 3 ? `<i class="sw" style="background:${COL(j)}"></i>` : ''}${n}</th>`).join('')}<th>합계<br><small>1+1 제외</small></th><th>판매 물량</th><th>로스율</th></tr></thead><tbody>
+      ${[...ms].reverse().map((m) => { const o = LT.months[m]; return `<tr${m === curM ? ' class="sr-open"' : ''}><th>${m}월${m === curM ? ' (진행 중)' : ''}</th>${TY.map(([k]) => `<td>${cell(o, k)}</td>`).join('')}<td><b>${f0(o.total)}</b></td><td>${f0(o.qty)}</td><td>${pc1(o.rate)}</td></tr>`; }).join('')}</tbody></table></div>
+      <h4 class="sr-h4">월별 품목별 (kg, 1+1 제외)</h4>
+      <div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>월</th><th>합계</th>${LT.items.map((n, j) => `<th><i class="sw" style="background:${COL(j)}"></i>${esc(n)}</th>`).join('')}</tr></thead><tbody>
+      ${[...ms].reverse().map((m) => { const o = LT.months[m]; const mx = Math.max(...(o.items || []).map(num)); return `<tr${m === curM ? ' class="sr-open"' : ''}><th>${m}월${m === curM ? ' (진행 중)' : ''}</th><td><b>${f0(o.total)}</b></td>${LT.items.map((_, i) => `<td${num(o.items?.[i]) && num(o.items[i]) === mx ? ' class="sr-max"' : ''}>${num(o.items?.[i]) ? f0(o.items[i]) : '-'}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>`;
+    if (cur && LT.items?.length) html += `<h4 class="sr-h4">${curM}월 품목별 · 유형별 (kg)</h4><div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>유형</th>${LT.items.map((n) => `<th>${esc(n)}</th>`).join('')}</tr></thead><tbody>
       ${TY.filter(([k]) => cur[k]).map(([k, n]) => `<tr><th>${n}</th>${LT.items.map((_, i) => `<td>${num(cur[k].items[i]) ? f1(cur[k].items[i]) : '-'}</td>`).join('')}</tr>`).join('')}
       <tr class="tot"><th>합계 (1+1 제외)</th>${LT.items.map((_, i) => `<td>${num(cur.items[i]) ? f1(cur.items[i]) : '-'}</td>`).join('')}</tr></tbody></table></div>`;
   }
@@ -517,13 +611,48 @@ function lossTab(s) {
     const spec = {
       labels: W.map((w) => `w${w.wk}`), hi: W.length - 1, unit: '%', fmt: f1, h: 200,
       lines: [{ name: '직납 로스율', color: 'var(--sr2)', vals: W.map((w) => w.rate * 100), endLabel: true }],
-      refs: [{ v: (LD.target || 0.03) * 100, label: `목표 ${f0((LD.target || 0.03) * 100)}%` }],
+      refs: [{ v: tg * 100, label: `목표 ${f0(tg * 100)}%` }],
       aria: '주별 직납 로스율',
       tip: (i) => tipRows(`w${W[i].wk}`, [[null, '로스', `${f1(W[i].loss)}kg`], [null, '물량', `${f0(W[i].qty)}kg`], [null, '로스율', pc1(W[i].rate)]]),
     };
-    html += `<h4 class="sr-h4">주별 직납 로스율 (1+1 포함)</h4>${chartBox(spec)}`;
+    html += `<h4 class="sr-h4">주별 직납 로스율 (1+1 포함)</h4>${chartBox(spec)}
+      <div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>주</th><th>직납 로스 kg</th><th>물량 kg</th><th>로스율</th></tr></thead><tbody>
+      ${[...W].reverse().map((w) => `<tr><th>w${w.wk}</th><td>${f1(w.loss)}</td><td>${f0(w.qty)}</td><td class="${w.rate > tg ? 'sr-dn' : 'sr-up'}">${pc1(w.rate)}</td></tr>`).join('')}</tbody></table></div>`;
   }
-  return html + `<p class="muted sm sr-foot">원본: '2-2 특정 로스 유형별 분류'(월별·품목) · '2-2 직납로스(일, 주, 월)'(주별 직납, 1+1 포함·목표 ${f0((LD?.target || 0.03) * 100)}%) · 합계 = 직납 + 창고 + 특정 폐기</p>`;
+  if (SL?.stores?.length) html += storeLossHtml(SL);
+  return html + `<p class="muted sm sr-foot">원본: '2-2 특정 로스 유형별 분류'(월별·유형별 물량 대비·품목) · '2-2 직납로스(일, 주, 월)'(주별 직납, 1+1 포함·목표 ${f0(tg * 100)}%)${SL ? " · 'Master발주,출고,직납 매출'(매장별 직납 로스: 발주 주차·direct 줄의 폐기물량 ÷ 입고 물량)" : ''} · 합계 = 직납 + 창고 + 특정 폐기</p>`;
+}
+
+// 매장별 직납 로스 (원본 줄 합계)
+function storeLossHtml(SL) {
+  const W = SL.weeks, ci = W.indexOf(SL.cur);
+  const doneIdx = W.map((wk, i) => i).filter((i) => !SL.cur || W[i] < SL.cur);
+  const last = doneIdx[doneIdx.length - 1], last4 = doneIdx.slice(-4);
+  const chs = [...new Set(SL.stores.map((o) => o.ch))].filter((c) => SL.stores.some((o) => o.ch === c && o.w.some((x) => x[1])));
+  const chSum = (c, i, k) => SL.stores.filter((o) => o.ch === c).reduce((a, o) => a + num(o.w[i][k]), 0);
+  const spec = {
+    labels: W.map((wk) => `w${wk}`), hi: last, unit: 'kg', open: ci >= 0 ? ci : undefined, fmt: f1, totals: true, h: 220,
+    stacks: chs.map((c, j) => ({ name: c, color: COL(j), vals: W.map((_, i) => chSum(c, i, 1)) })),
+    aria: '주별 채널별 직납 로스 kg',
+    tip: (i) => tipRows(`w${W[i]}${i === ci ? ' (진행 중)' : ''}`, chs.map((c, j) => { const l = chSum(c, i, 1), n = chSum(c, i, 0); return [COL(j), c, `${f1(l)}kg${n ? ` · 입고 ${f0(n)} (${pc1(l / n)})` : ''}`]; })),
+  };
+  const S = SL.stores.map((o) => {
+    const l4 = last4.reduce((a, i) => a + num(o.w[i][1]), 0), n4 = last4.reduce((a, i) => a + num(o.w[i][0]), 0);
+    const it = SL.items.map((n, j) => [n, last4.reduce((a, i) => a + num(o.it[i][j]), 0)]).filter((x) => x[1]).sort((a, b) => b[1] - a[1]);
+    return { ...o, l4, n4, rate: n4 ? l4 / n4 : null, lw: last !== undefined ? o.w[last] : [0, 0], it };
+  }).filter((o) => o.l4 || o.n4).sort((a, b) => b.l4 - a.l4);
+  const tot4 = S.reduce((a, o) => a + o.l4, 0), totN = S.reduce((a, o) => a + o.n4, 0);
+  const top = S.filter((o) => o.l4).slice(0, 3);
+  const sum = `최근 4주(w${W[last4[0]]}~w${W[last]}) 직납 로스 <b>${f1(tot4)}kg</b> · 입고 대비 <b>${pc1(totN ? tot4 / totN : null)}</b>${top.length ? ` · 많은 매장 ${top.map((o) => `${esc(o.n)} ${f1(o.l4)}kg`).join(', ')}` : ''}`;
+  const wkTbl = `<table class="kt sr-t"><thead><tr><th rowspan="2">주</th>${chs.map((c) => `<th colspan="2" class="sr-grp">${esc(c)}</th>`).join('')}<th colspan="2" class="sr-grp">합계</th></tr><tr>${[...chs, ''].map(() => '<th>로스 kg</th><th>입고 대비</th>').join('')}</tr></thead><tbody>
+    ${W.map((wk, i) => i).reverse().map((i) => { const cells = chs.map((c) => [chSum(c, i, 1), chSum(c, i, 0)]); const tl = cells.reduce((a, x) => a + x[0], 0), tn = cells.reduce((a, x) => a + x[1], 0); return `<tr class="${i === ci ? 'sr-open' : i === last ? 'sr-last' : ''}"><th>w${W[i]}${i === ci ? ' (진행 중)' : i === last ? ' <small>◀ 지난주</small>' : ''}</th>${[...cells, [tl, tn]].map(([l, n]) => `<td>${l ? f1(l) : '-'}</td><td>${n ? pc1(l / n) : '-'}</td>`).join('')}</tr>`; }).join('')}</tbody></table>`;
+  const stTbl = `<table class="kt sr-t"><thead><tr><th>매장</th><th>채널</th><th>최근 4주<br>로스 kg</th><th>입고 kg</th><th>입고 대비</th><th>지난주<br>로스 kg</th><th>많이 나온 품목 (4주)</th></tr></thead><tbody>
+    ${S.map((o) => `<tr class="${o.rate !== null && o.rate > 0.05 ? 'sr-fall' : ''}"><th>${esc(o.n)}</th><td class="sr-l">${esc(o.ch)}</td><td><b>${o.l4 ? f1(o.l4) : '-'}</b></td><td>${f0(o.n4)}</td><td class="${o.rate !== null && o.rate > 0.03 ? 'sr-dn' : ''}">${pc1(o.rate)}</td><td>${o.lw[1] ? f1(o.lw[1]) : '-'}</td><td class="sr-l">${o.it.slice(0, 3).map(([n, v]) => `${esc(n)} ${f1(v)}`).join(' · ') || '-'}</td></tr>`).join('')}</tbody></table>`;
+  return `<h4 class="sr-h4">매장별 직납 로스 <small class="muted">원본 발주 줄 합계 · 입고 물량 기준</small></h4>
+    <p class="sr-sum">${sum}</p>${chartBox(spec)}
+    <div class="tbl-wrap">${wkTbl}</div>
+    <h4 class="sr-h4">매장별 (최근 4주 · 로스 많은 순)</h4><div class="tbl-wrap">${stTbl}</div>
+    <p class="muted sm">※ 입고 대비 % 는 매장 입고 물량 기준이라 위 '주별 직납 로스율'(2-2 직납로스 시트 물량 기준)과 분모가 달라요. 로스 kg은 같아요(w49 31kg). 빨간 줄 = 입고 대비 5% 넘는 매장.</p>`;
 }
 
 /* ---------- ⑤ 재고 ---------- */
@@ -561,7 +690,7 @@ export function renderReport(root, s) {
   const R = r || { ch: [] };
   let body = '';
   try {
-    body = st.tab === 'sales' ? salesTab(s, R) : st.tab === 'store' ? storeTab(s, R) : st.tab === 'order' ? orderTab(s) : st.tab === 'loss' ? lossTab(s) : invTab(R);
+    body = st.tab === 'sales' ? salesTab(s, R) : st.tab === 'store' ? storeTab(s, R) : st.tab === 'order' ? orderTab(s) : st.tab === 'loss' ? lossTab(s, R) : invTab(R);
   } catch (err) { console.error(err); body = `<p class="muted">⚠ 이 탭을 그리지 못했습니다: ${esc(err.message || err)}</p>`; }
   const T = TABS.find((x) => x[0] === st.tab) || TABS[0];
   root.innerHTML = `
@@ -574,7 +703,7 @@ export function renderReport(root, s) {
     </div>`;
   drawAll(root);
   root.classList.remove('sr-all');
-  root.querySelectorAll('.sr-moreBtn').forEach((b) => { const n = root.querySelectorAll('.sr-t tbody tr').length; b.onclick = () => { const on = root.classList.toggle('sr-all'); b.textContent = on ? '▴ 최근 14개만 보기' : `▾ 전체 ${n}개 보기`; }; });
+  root.querySelectorAll('.sr-moreBtn').forEach((b) => { const n = root.querySelectorAll('.sr-t tbody tr').length; const nn = b.dataset.n || n; b.onclick = () => { const on = root.classList.toggle('sr-all'); root.querySelectorAll('.sr-moreBtn').forEach((x) => { x.textContent = on ? '▴ 접기' : `▾ 전체 ${x.dataset.n || nn}개 보기`; }); }; });
   root.querySelector('.sr-tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; st.tab = b.dataset.tab; save(); renderReport(root, s); };
   root.querySelectorAll('.sr-seg').forEach((g) => { g.onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; st[g.dataset.k] = b.dataset.v; save(); renderReport(root, s); }; });
   if (ro) ro.disconnect();

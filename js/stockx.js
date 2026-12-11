@@ -69,7 +69,11 @@ function readStoreWeekly(g, keep = 10) {
     const v = cols.map((x) => Math.round(num(g.at(r, x.c))));
     if (v.some((x) => x)) weeks.push({ wk, v });
   }
-  return { cols: cols.map(({ n, k, g: gg }) => ({ n, k, g: gg || '' })), weeks: weeks.slice(-keep) };
+  // 위쪽 평균 줄 (사용자가 넣어 둔 것): C열 '최근 5주 평균'(다 끝난 최근 5주) · '특정 기간 평균'(D1~E1 주)
+  const avgRow = (re) => { for (let r = 1; r < h.r; r++) if (re.test(g.txt(r, 3))) return cols.map((x) => Math.round(num(g.at(r, x.c)))); return null; };
+  const avg5 = avgRow(/^최근\s*5\s*주\s*평균/), avgP = avgRow(/^특정\s*기간\s*평균/);
+  const pFrom = g.at(1, 4), pTo = g.at(1, 5);
+  return { cols: cols.map(({ n, k, g: gg }) => ({ n, k, g: gg || '' })), weeks: weeks.slice(-keep), avg5, avgP: avgP ? { from: isInt(pFrom) ? pFrom : 0, to: isInt(pTo) ? pTo : 0, v: avgP } : null };
 }
 // 직납 발주 대비 출고: 'wkN' 3칸(발주·출고·차이)
 function readOrders(g, keepW = 10, keepSku = 4) {
@@ -370,66 +374,86 @@ export function extraReport(s) {
 }
 
 /* ================= 그리기 ================= */
-// 폰(760px 이하)에서는 주간 표를 최근 주부터 (옆으로 밀지 않아도 지난주가 보이게)
-const newestFirst = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
 const tdChg = (r) => `<td class="${r === null ? '' : r < -0.05 ? 'st-dn' : r > 0.05 ? 'st-up' : ''}">${chgTxt(r)}</td>`;
-function heat(v, max) { if (!max || !v) return ''; const a = Math.round((v / max) * 26); return ` style="background:color-mix(in srgb, var(--primary) ${a}%, transparent)"`; }
 
-// 점포 표: 처음엔 채널 줄만, 채널 줄을 누르면 점포가 펼쳐짐 (경고 점포는 접혀 있어도 보임). 펼친 채널은 화면을 다시 그려도 기억
+// 점포 표 펼침 기억(예전 접기 방식, stock.js 클릭 처리에서 씀 — 1.47.0부터는 details 접기)
 export const storeOpen = new Set();
-const grpRow = (tbl, g, label, cells, n) => `<tr class="tot st-grp-row" data-stg="${esc(tbl + '|' + g)}"><th><button type="button" class="st-tg" aria-expanded="${storeOpen.has(tbl + '|' + g)}">${storeOpen.has(tbl + '|' + g) ? '▾' : '▸'}</button>${esc(label)}${n ? ` <small class="st-n">점포 ${n}</small>` : ''}</th>${cells}</tr>`;
-const kidRow = (tbl, g, flag, cls, label, cells) => `<tr class="st-kid${cls}" data-stk="${esc(tbl + '|' + g)}"${flag || storeOpen.has(tbl + '|' + g) ? '' : ' hidden'}><th>${label}</th>${cells}</tr>`;
-const allBtn = (tbl) => `<button type="button" class="btn sm st-all" data-stall="${tbl}">모든 점포 펼치기</button>`;
+
+// (1.47.0~) 표는 날짜(월·주)가 아래로, 최근이 위 — 사용자 요청 "일자들은 무조건 아래로"
+// vTable: rows [{lab, cls}], cols [{n, cls, warn}], cell(ri, ci) → <td>, foot [{lab, cell(ci) → <td>}]
+function vTable(first, rows, cols, cell, foot = []) {
+  return `<div class="tbl-wrap"><table class="kt st-store"><tr><th>${first}</th>${cols.map((c) => `<th${c.cls ? ` class="${c.cls}"` : ''}>${esc(c.n)}${c.warn ? ` <small class="st-dn" title="${esc(c.warn)}">⚠</small>` : ''}</th>`).join('')}</tr>
+    ${rows.map((r, ri) => `<tr${r.cls ? ` class="${r.cls}"` : ''}><th>${r.lab}</th>${cols.map((_, ci) => cell(ri, ci)).join('')}</tr>`).join('')}
+    ${foot.map((f) => `<tr class="st-foot"><th>${f.lab}</th>${cols.map((_, ci) => f.cell(ci)).join('')}</tr>`).join('')}</table></div>`;
+}
+const milTd = (v, b) => `<td>${b ? '<b>' : ''}${v ? mil(v) : '-'}${b ? '</b>' : ''}</td>`;
+// 채널 합계 표 + 채널별 점포 표(접힘, 경고 점포 있으면 펼침)
+function storeBlocks(first, rows, all, val, foot, warnOf) {
+  const top = all.filter((c) => c.k === 'top' && /^전체$/.test(c.n));
+  const grps = all.filter((c) => c.k === 'grp');
+  const chan = [...top, ...grps];
+  const ct = vTable(`채널 · ${first}`, rows, chan.map((c) => ({ n: c.n })), (ri, ci) => milTd(val(ri, chan[ci]), chan[ci].k === 'top'), foot.map((f) => ({ lab: f.lab, cell: (ci) => f.cell(chan[ci]) })));
+  const det = grps.map((g) => {
+    const kids = all.filter((c) => c.k === 'store' && c.g === g.n);
+    if (!kids.length) return '';
+    const w = kids.map(warnOf);
+    const nW = w.filter(Boolean).length;
+    return `<details class="st-det"${nW ? ' open' : ''}><summary>${esc(g.n)} 점포 ${kids.length}곳${nW ? ` <b class="st-dn">⚠ ${nW}곳</b>` : ''}</summary>${vTable(esc(g.n), rows, kids.map((c, i) => ({ n: c.n, warn: w[i] })), (ri, ci) => milTd(val(ri, kids[ci])), foot.map((f) => ({ lab: f.lab, cell: (ci) => f.cell(kids[ci]) })))}</details>`;
+  }).join('');
+  return `${ct}<h4 class="st-h4">점포별 <small class="muted">채널을 누르면 펼침 · ⚠ 점포가 있는 채널은 펼쳐져 있음</small></h4>${det}`;
+}
 
 function storeMonthHtml(s) {
   const S = storeRows(s);
   if (!S) return '';
-  // 폰에서도 보이게 핵심 열(월말 예상·전월 대비)을 앞으로
-  const head = `<tr><th>채널 · 점포</th><th>${S.m}월 월말 예상</th><th>전월 대비</th><th>3개월 평균 대비</th>${S.show.map((mm) => `<th>${mm}월${mm === S.m ? '<br><small>(진행 중)</small>' : ''}</th>`).join('')}</tr>`;
-  const rows = S.rows.filter((r) => r.k !== 'top' || /^전체$/.test(r.n)).filter((r) => r.k === 'top' || r.vals.some((v) => v) || r.proj); // 보이는 달에 매출 없는 채널·점포는 뺌
-  const cells = (r, heatOn) => { const mx = Math.max(...r.vals); return `<td><b>${r.proj ? mil(r.proj) : '-'}</b></td>${tdChg(r.dPrev)}${tdChg(r.dAvg)}${r.vals.map((v) => `<td${heatOn ? heat(v, mx) : ''}>${v ? mil(v) : '-'}</td>`).join('')}`; };
-  const body = rows.map((r) => {
-    if (r.k === 'top') return `<tr class="tot"><th>${esc(r.n)}</th>${cells(r, false)}</tr>`;
-    if (r.k === 'grp') return grpRow('m', r.n, r.n, cells(r, false), rows.filter((x) => x.k === 'store' && x.g === r.n).length);
-    const stop = r.prev >= 300000 && r.cur === 0, drop = r.cur > 0 && r.prev >= 1000000 && r.dPrev !== null && r.dPrev <= -0.3;
-    return kidRow('m', r.g, stop || drop, stop ? ' st-out' : drop ? ' st-low' : '', `${esc(r.n)}${stop ? ' <small>⚠ 이번 달 0</small>' : drop ? ' <small>⚠ −30% 이상</small>' : ''}`, cells(r, true));
-  }).join('');
-  return `<div class="card"><h3>🏬 점포별 월 추이 <small class="muted">1-1 점포별 월매출 · 백만원 · 채널 줄을 누르면 점포 · 진할수록 그 점포의 큰 달 · 이번 달은 월말 예상(누계 ÷ 영업일 진도)으로 비교</small></h3>${allBtn('m')}<div class="tbl-wrap"><table class="kt st-store">${head}${body}</table></div></div>`;
+  const all = S.rows.filter((r) => r.k !== 'top' || /^전체$/.test(r.n)).filter((r) => r.k === 'top' || r.vals.some((v) => v) || r.proj); // 보이는 달에 매출 없는 채널·점포는 뺌
+  const months = [...S.show].reverse();
+  const rows = months.map((mm) => ({ lab: `${mm}월${mm === S.m ? ' <small>(진행 중, 누계)</small>' : ''}`, cls: mm === S.m ? 'st-open' : mm === S.m - 1 ? 'st-last' : '' }));
+  const val = (ri, r) => r.vals[S.show.indexOf(months[ri])];
+  const foot = [
+    { lab: `<b>${S.m}월 월말 예상</b>`, cell: (r) => `<td><b>${r.proj ? mil(r.proj) : '-'}</b></td>` },
+    { lab: '전월 대비', cell: (r) => tdChg(r.dPrev) },
+    { lab: '3개월 평균 대비', cell: (r) => tdChg(r.dAvg) },
+  ];
+  const warnOf = (r) => { const stop = r.prev >= 300000 && r.cur === 0, drop = r.cur > 0 && r.prev >= 1000000 && r.dPrev !== null && r.dPrev <= -0.3; return stop ? '이번 달 0' : drop ? '월말 예상 전월 대비 −30% 이상' : ''; };
+  return `<div class="card"><h3>🏬 점포별 월 추이 <small class="muted">1-1 점포별 월매출 · 백만원 · 이번 달은 월말 예상(누계 ÷ 영업일 진도)으로 비교 · ⚠ 이번 달 0 또는 −30% 이상</small></h3>${storeBlocks('월', rows, all, val, foot, warnOf)}</div>`;
 }
 
 function storeWeekHtml(s) {
   const x = s.x || {}, W = x.storeW;
   if (!W?.weeks?.length) return '';
   const ws = W.weeks.slice(-6);
-  const wsV = newestFirst() ? [...ws].reverse() : ws; // 폰: 최근 주를 앞으로
   const done = ws.filter((w) => wkDone(x, w.wk, s.date));
   const a = done[done.length - 1], b = done[done.length - 2];
-  const head = `<tr><th>채널 · 점포</th><th>지난주 대비</th>${wsV.map((w) => `<th>${wkLabel(x, w.wk)}${wkDone(x, w.wk, s.date) ? '' : '<br><small>(진행 중)</small>'}</th>`).join('')}</tr>`;
-  const list = W.cols.map((c, i) => ({ c, i })).filter(({ c, i }) => (c.k !== 'top' || /^전체$/.test(c.n)) && (c.k === 'top' || ws.some((w) => w.v[i])));
-  const cells = (i) => `${tdChg(a && b ? chg(a.v[i], b.v[i]) : null)}${wsV.map((w) => `<td>${w.v[i] ? mil(w.v[i]) : '-'}</td>`).join('')}`;
-  const body = list.map(({ c, i }) => {
-    if (c.k === 'top') return `<tr class="tot"><th>${esc(c.n)}</th>${cells(i)}</tr>`;
-    if (c.k === 'grp') return grpRow('w', c.n, c.n, cells(i), list.filter(({ c: z }) => z.k === 'store' && z.g === c.n).length);
-    const dec = done.length >= 3 && (() => { const [p, q, t] = done.slice(-3).map((w) => w.v[i]); return p >= 300000 && q < p && t < q; })();
-    return kidRow('w', c.g, dec, dec ? ' st-low' : '', `${esc(c.n)}${dec ? ' <small>⚠ 2주 연속 감소</small>' : ''}`, cells(i));
-  }).join('');
-  return `<div class="card"><h3>📅 점포별 주간 매출 <small class="muted">1-2 점포별 주간매출 · 백만원 · 주 = 일~토 · 지난주 = ${a ? wkLabel(x, a.wk) : '-'} 주</small></h3>${allBtn('w')}<div class="tbl-wrap"><table class="kt st-store">${head}${body}</table></div></div>`;
+  const all = W.cols.map((c, i) => ({ ...c, i })).filter((c) => (c.k !== 'top' || /^전체$/.test(c.n)) && (c.k === 'top' || ws.some((w) => w.v[c.i])));
+  const wsV = [...ws].reverse();
+  const rows = wsV.map((w) => ({ lab: `${wkLabel(x, w.wk)}${wkDone(x, w.wk, s.date) ? (w === a ? ' <small>◀ 지난주</small>' : '') : ' <small>(진행 중)</small>'}`, cls: !wkDone(x, w.wk, s.date) ? 'st-open' : w === a ? 'st-last' : '' }));
+  const val = (ri, c) => wsV[ri].v[c.i];
+  const pct = (c, v1, v0) => (c.k === 'store' && num(v0) < 100000 ? '<td>-</td>' : tdChg(v0 ? chg(v1, v0) : null)); // 작은 점포 값끼리는 % 생략
+  const foot = [
+    a && b ? { lab: '지난주 대비', cell: (c) => pct(c, a.v[c.i], b.v[c.i]) } : null,
+    W.avg5 ? { lab: '최근 5주 평균', cell: (c) => milTd(W.avg5[c.i]) } : null,
+    W.avg5 && a ? { lab: '지난주 vs 5주 평균', cell: (c) => pct(c, a.v[c.i], W.avg5[c.i]) } : null,
+    W.avgP?.from ? { lab: `w${W.avgP.from}~w${W.avgP.to} 평균`, cell: (c) => milTd(W.avgP.v[c.i]) } : null,
+  ].filter(Boolean);
+  const warnOf = (c) => (done.length >= 3 && (() => { const [p, q, t] = done.slice(-3).map((w) => w.v[c.i]); return p >= 300000 && q < p && t < q; })() ? '2주 연속 감소' : '');
+  return `<div class="card"><h3>📅 점포별 주간 매출 <small class="muted">1-2 점포별 주간매출 · 백만원 · 주 = 일~토 · 지난주 = ${a ? wkLabel(x, a.wk) : '-'} 주 · 최근 5주 평균·특정 기간 평균은 시트 2~3행 · ⚠ 2주 연속 감소</small></h3>${storeBlocks('주', rows, all, val, foot, warnOf)}</div>`;
 }
 
 function ordersHtml(s) {
   const x = s.x || {}, O = liveOrders(s.x || {});
   if (!O?.length) return '';
-  const blocks = O.map((o) => {
-    const ws = o.weeks.slice(-8);
-    const wsV = newestFirst() ? [...ws].reverse() : ws;
-    const done = ws.filter((w) => wkDone(x, w.wk, s.date));
+  const wks = [...new Set(O.flatMap((o) => o.weeks.map((w) => w.wk)))].sort((a, b) => a - b).slice(-8);
+  const doneW = wks.filter((wk) => wkDone(x, wk, s.date)), lastW = doneW[doneW.length - 1];
+  const cards = O.map((o) => {
+    const done = o.weeks.filter((w) => wkDone(x, w.wk, s.date));
     const last = done[done.length - 1];
-    const card = last ? `<div class="kpi-cards st-mini"><div class="card kpi-card st-card ${last.ship / last.order < 0.9 ? 'warn' : ''}"><div class="kc-t">지난주 이행률</div><div class="kc-big">${pc1(last.ship / last.order)}</div><div class="kc-sub muted sm">${wkLabel(x, last.wk)} 주</div></div><div class="card kpi-card st-card"><div class="kc-t">지난주 미납</div><div class="kc-big">${f0(Math.max(0, last.order - last.ship))}<small>kg</small></div><div class="kc-sub muted sm">발주 ${f0(last.order)} · 출고 ${f0(last.ship)}</div></div>${o.skus[0]?.short ? `<div class="card kpi-card st-card"><div class="kc-t">미납 큰 SKU (최근 4주)</div><div class="kc-big" style="font-size:16px">${esc(o.skus[0].n)}</div><div class="kc-sub muted sm">${f0(o.skus[0].short)}kg${o.skus[1]?.short ? ` · 다음 ${esc(o.skus[1].n)} ${f0(o.skus[1].short)}` : ''}</div></div>` : ''}</div>` : '';
-    const row = (lab, fn, cls = () => '') => `<tr><th>${lab}</th>${wsV.map((w) => `<td class="${cls(w)}">${fn(w)}</td>`).join('')}</tr>`;
-    return `<h4 class="st-h4">${esc(o.name)} 직납</h4>${card}<div class="tbl-wrap"><table class="kt"><tr><th>kg</th>${wsV.map((w) => `<th>${wkLabel(x, w.wk)}${wkDone(x, w.wk, s.date) ? '' : '<br><small>(진행 중)</small>'}</th>`).join('')}</tr>
-      ${row('발주', (w) => f0(w.order))}${row('출고', (w) => f0(w.ship))}${row('미납', (w) => f0(Math.max(0, w.order - w.ship)), (w) => (w.order - w.ship > w.order * 0.1 ? 'st-dn' : ''))}${row('이행률', (w) => pc1(w.ship / w.order), (w) => (w.ship / w.order < 0.9 ? 'st-dn' : 'st-up'))}</table></div>`;
+    if (!last) return '';
+    return `<h4 class="st-h4">${esc(o.name)} 직납</h4><div class="kpi-cards st-mini"><div class="card kpi-card st-card ${last.ship / last.order < 0.9 ? 'warn' : ''}"><div class="kc-t">지난주 이행률</div><div class="kc-big">${pc1(last.ship / last.order)}</div><div class="kc-sub muted sm">${wkLabel(x, last.wk)} 주</div></div><div class="card kpi-card st-card"><div class="kc-t">지난주 미납</div><div class="kc-big">${f0(Math.max(0, last.order - last.ship))}<small>kg</small></div><div class="kc-sub muted sm">발주 ${f0(last.order)} · 출고 ${f0(last.ship)}</div></div>${o.skus[0]?.short ? `<div class="card kpi-card st-card"><div class="kc-t">미납 큰 SKU (최근 4주)</div><div class="kc-big" style="font-size:16px">${esc(o.skus[0].n)}</div><div class="kc-sub muted sm">${f0(o.skus[0].short)}kg${o.skus[1]?.short ? ` · 다음 ${esc(o.skus[1].n)} ${f0(o.skus[1].short)}` : ''}</div></div>` : ''}</div>`;
   }).join('');
-  return `<div class="card"><h3>📦 직납 발주 대비 출고 (미납) <small class="muted">2-1 (직납)발주-입고량 차이 · 최근 8주 · 이행률 = 출고 ÷ 발주, 90% 미만 빨강 · 지난주 = 다 끝난 마지막 주</small></h3>${blocks}</div>`;
+  const table = `<div class="tbl-wrap"><table class="kt"><tr><th rowspan="2">주 (kg)</th>${O.map((o) => `<th colspan="4" class="st-colgrp">${esc(o.name)} 직납</th>`).join('')}</tr><tr>${O.map(() => '<th>발주</th><th>출고</th><th>미납</th><th>이행률</th>').join('')}</tr>
+    ${[...wks].reverse().map((wk) => { const open = !wkDone(x, wk, s.date); return `<tr class="${open ? 'st-open' : wk === lastW ? 'st-last' : ''}"><th>${wkLabel(x, wk)}${open ? ' <small>(진행 중)</small>' : wk === lastW ? ' <small>◀ 지난주</small>' : ''}</th>${O.map((o) => { const w = o.weeks.find((z) => z.wk === wk); if (!w) return '<td>-</td><td>-</td><td>-</td><td>-</td>'; const sh = Math.max(0, w.order - w.ship), r = w.ship / w.order; return `<td>${f0(w.order)}</td><td>${f0(w.ship)}</td><td class="${w.order - w.ship > w.order * 0.1 ? 'st-dn' : ''}">${f0(sh)}</td><td class="${r < 0.9 ? 'st-dn' : 'st-up'}">${pc1(r)}</td>`; }).join('')}</tr>`; }).join('')}</table></div>`;
+  return `<div class="card"><h3>📦 직납 발주 대비 출고 (미납) <small class="muted">2-1 (직납)발주-입고량 차이 · 최근 8주 · 이행률 = 출고 ÷ 발주, 90% 미만 빨강 · 지난주 = 다 끝난 마지막 주</small></h3>${cards}<h4 class="st-h4">주별</h4>${table}</div>`;
 }
 
 const LT = [['direct', '직납', '#378ADD'], ['wh', '창고', '#888780'], ['spec', '특정 폐기', '#D85A30'], ['oneplus', '1+1', '#EF9F27']];
@@ -443,27 +467,23 @@ function lossHtml(s) {
   const maxM = Math.max(...ms.map((mm) => LT.reduce((t, [k]) => t + num(T.months[mm][k]?.loss), 0)), 1);
   const stack = `<div class="st-stack">${ms.map((mm) => `<div class="col" title="${mm}월 ${LT.map(([k, n]) => `${n} ${f0(T.months[mm][k]?.loss)}`).join(' · ')}">${LT.map(([k, , col]) => `<i style="height:${(num(T.months[mm][k]?.loss) / maxM) * 100}%;background:${col}"></i>`).join('')}</div>`).join('')}</div><div class="st-stack-x">${ms.map((mm) => `<span${mm === L.m ? ' class="on"' : ''}>${mm}월</span>`).join('')}</div>
     <div class="st-legend">${LT.map(([, n, col]) => `<span><b style="background:${col}"></b>${n}</span>`).join('')}<span class="muted">높이 = 로스 kg</span></div>`;
-  const last5 = ms.slice(-5);
-  const mt = `<table class="kt"><tr><th>유형 (kg)</th>${last5.map((mm) => `<th>${mm}월</th>`).join('')}</tr>
-    ${LT.slice(0, 3).map(([k, n]) => `<tr><th>${n}</th>${last5.map((mm) => `<td>${f0(T.months[mm][k]?.loss)}</td>`).join('')}</tr>`).join('')}
-    <tr class="tot"><th>합계 · 물량 대비</th>${last5.map((mm) => `<td>${f0(T.months[mm].total)} · ${pc1(T.months[mm].rate)}</td>`).join('')}</tr>
-    <tr><th>특정 1+1 (별도)</th>${last5.map((mm) => `<td>${T.months[mm].oneplus?.loss ? f0(T.months[mm].oneplus.loss) : '-'}</td>`).join('')}</tr></table>`;
+  const last5 = ms.slice(-5).reverse();
+  const rt = (o, k) => (o[k]?.rate ? ` <small class="muted">${pc1(o[k].rate)}</small>` : '');
+  const mt = `<table class="kt"><tr><th>월 (kg)</th><th>직납</th><th>창고</th><th>특정 폐기</th><th>합계</th><th>물량 대비</th><th>특정 1+1 (별도)</th></tr>
+    ${last5.map((mm) => { const o = T.months[mm]; return `<tr class="${mm === L.m && L.m === +s.date.slice(5, 7) ? 'st-open' : ''}"><th>${mm}월${mm === +s.date.slice(5, 7) ? ' <small>(진행 중)</small>' : ''}</th><td>${f0(o.direct?.loss)}${rt(o, 'direct')}</td><td>${f0(o.wh?.loss)}</td><td>${f0(o.spec?.loss)}${rt(o, 'spec')}</td><td><b>${f0(o.total)}</b></td><td>${pc1(o.rate)}</td><td>${o.oneplus?.loss ? f0(o.oneplus.loss) : '-'}</td></tr>`; }).join('')}</table>`;
   // 주간
-  const lw = (T.weeks || []).slice(-8), dw = x.lossDirect?.weeks || [], tg = x.lossDirect?.target || 0.03;
-  if (newestFirst()) lw.reverse();
+  const lw = (T.weeks || []).slice(-8).reverse(), dw = x.lossDirect?.weeks || [], tg = x.lossDirect?.target || 0.03;
   const dOf = (wk) => dw.find((w) => w.wk === wk);
-  const wt = lw.length ? `<table class="kt"><tr><th>주</th>${lw.map((w) => `<th>${wkLabel(x, w.wk)}${wkDone(x, w.wk, s.date) ? '' : '<br><small>(진행 중)</small>'}</th>`).join('')}</tr>
-    <tr><th>전체 로스 kg</th>${lw.map((w) => `<td>${f0(w.total)}</td>`).join('')}</tr>
-    <tr><th>전체 로스율</th>${lw.map((w) => `<td class="${w.rate > 0.07 ? 'st-dn' : w.rate < 0.04 ? 'st-up' : ''}">${pc1(w.rate)}</td>`).join('')}</tr>
-    <tr><th>직납 로스율 <small class="muted">(목표 ${pc1(tg)})</small></th>${lw.map((w) => { const d = dOf(w.wk); return `<td class="${d && d.rate > tg ? 'st-dn' : 'st-up'}">${d ? pc1(d.rate) : '-'}</td>`; }).join('')}</tr></table>` : '';
+  const wt = lw.length ? `<table class="kt"><tr><th>주</th><th>전체 로스 kg</th><th>전체 로스율</th><th>직납 로스율 <small class="muted">(목표 ${pc1(tg)})</small></th></tr>
+    ${lw.map((w) => { const d = dOf(w.wk), open = !wkDone(x, w.wk, s.date); return `<tr class="${open ? 'st-open' : ''}"><th>${wkLabel(x, w.wk)}${open ? ' <small>(진행 중)</small>' : ''}</th><td>${f0(w.total)}</td><td class="${w.rate > 0.07 ? 'st-dn' : w.rate < 0.04 ? 'st-up' : ''}">${pc1(w.rate)}</td><td class="${d && d.rate > tg ? 'st-dn' : 'st-up'}">${d ? pc1(d.rate) : '-'}</td></tr>`; }).join('')}</table>` : '';
   // 품목
   const items = T.items || [];
   const it = items.map((n, i) => { const v = (k) => num(c[k]?.items?.[i]); return { n, d: v('direct'), w: v('wh'), sp: v('spec'), op: v('oneplus'), t: v('direct') + v('wh') + v('spec') + v('oneplus') }; }).filter((r) => r.t).sort((a, b) => b.t - a.t);
   const itAll = it.reduce((a, b) => a + b.t, 0);
   const itt = it.length ? `<table class="kt"><tr><th>품목 (kg)</th><th>직납</th><th>창고</th><th>특정 폐기</th><th>1+1</th><th>합계</th><th>비중</th></tr>${it.map((r) => `<tr><th>${esc(r.n)}</th><td>${f1(r.d)}</td><td>${f1(r.w)}</td><td>${f1(r.sp)}</td><td>${f1(r.op)}</td><td><b>${f0(r.t)}</b></td><td>${Math.round((r.t / itAll) * 100)}%</td></tr>`).join('')}</table>` : '';
-  return `<div class="card"><h3>🗑 로스 <small class="muted">2-2 특정 로스 유형별 분류 + 2-2 직납로스 · ${L.m}월 누계</small></h3>
+  return `<div class="card"><h3>🗑 로스 <small class="muted">2-2 특정 로스 유형별 분류 + 2-2 직납로스 · ${L.m}월 누계 · 📑 보고서 로스 탭에 매장별 직납 로스</small></h3>
     <div class="kpi-cards st-mini"><div class="card kpi-card st-card ${p.rate !== undefined && c.rate > p.rate ? 'warn' : ''}"><div class="kc-t">전체 (직납+창고+특정 폐기)</div><div class="kc-big">${f0(c.total)}<small>kg</small></div><div class="kc-sub muted sm">${pc1(c.rate)}${p.rate !== undefined ? ` · 전월 ${pc1(p.rate)}` : ''}</div></div>${pcard('direct', '직납')}${pcard('wh', '창고')}${pcard('spec', '특정 폐기')}${pcard('oneplus', '특정 1+1 (별도)')}</div>
-    ${stack}<div class="tbl-wrap">${mt}</div>
+    ${stack}<h4 class="st-h4">월별 <small class="muted">작은 글씨 = 그 유형 물량 대비</small></h4><div class="tbl-wrap">${mt}</div>
     <h4 class="st-h4">주간 로스</h4><div class="tbl-wrap">${wt}</div>
     <h4 class="st-h4">품목별 로스 · ${L.m}월</h4><div class="tbl-wrap">${itt}</div>
     <p class="muted sm">합계 기준이 시트마다 달라요: 유형별 시트 합계 ${f0(c.total)}kg (1+1 제외)${L.incl ? ` · 직납로스 시트 월 합계 ${f0(L.incl.total)}kg (1+1 포함, ${pc1(L.incl.rate)})` : ''}</p></div>`;
@@ -477,15 +497,14 @@ function giftsHtml(s) {
   const g = G[G.length - 1];
   // 다른 표의 지난주(다 끝난 주)보다 증정 시트가 늦으면 알림
   const lastDone = Math.max(0, ...((W?.weeks || []).filter((w) => wkDone(x, w.wk, s.date)).map((w) => w.wk)));
-  const GV = newestFirst() ? [...G].reverse() : G; // 폰: 최근 주를 앞으로
-  const lagNote = lastDone > g.wk ? `<p class="st-lag">⚠ ${wkLabel(x, lastDone)} 주 증정은 아직 시트에 없어요 — 마지막 입력 ${wkLabel(x, g.wk)} 주 기준</p>` : '';
   const krw = (z) => num(z.lotte?.krw) + num(z.emart?.krw), kg = (z) => num(z.lotte?.kg) + num(z.emart?.kg);
+  const GV = [...G].filter((z) => krw(z) || kg(z)).reverse();
+  const lagNote = lastDone > g.wk ? `<p class="st-lag">⚠ ${wkLabel(x, lastDone)} 주 증정은 아직 시트에 없어요 — 마지막 입력 ${wkLabel(x, g.wk)} 주 기준</p>` : '';
   const stores = [...(g.lotte?.stores || []).map((z) => ({ ...z, g: '롯데' })), ...(g.emart?.stores || []).map((z) => ({ ...z, g: '이마트' }))].filter((z) => z.krw).sort((a, b) => b.krw - a.krw);
   return `<div class="card"><h3>🎁 증정·시식 <small class="muted">매장별 증정품 매입 · 원 · 주차별</small></h3>${lagNote}
     <div class="kpi-cards st-mini"><div class="card kpi-card st-card"><div class="kc-t">${wkLabel(x, g.wk)} 주 증정</div><div class="kc-big">${mil(krw(g))}<small>백만원</small></div><div class="kc-sub muted sm">롯데 ${mil(g.lotte?.krw)} · 이마트 ${mil(g.emart?.krw)}</div></div><div class="card kpi-card st-card"><div class="kc-t">증정 물량</div><div class="kc-big">${f1(kg(g))}<small>kg</small></div><div class="kc-sub muted sm">${sale(g.wk) ? `주간 매출 대비 ${pc1(krw(g) / sale(g.wk))}` : ''}</div></div></div>
-    <div class="tbl-wrap"><table class="kt"><tr><th>주</th>${GV.map((z) => `<th>${wkLabel(x, z.wk)}</th>`).join('')}</tr>
-      <tr><th>증정 금액(원)</th>${GV.map((z) => `<td>${f0(krw(z))}</td>`).join('')}</tr><tr><th>물량(kg)</th>${GV.map((z) => `<td>${f1(kg(z))}</td>`).join('')}</tr>
-      <tr><th>주간 매출 대비</th>${GV.map((z) => `<td>${sale(z.wk) ? pc1(krw(z) / sale(z.wk)) : '-'}</td>`).join('')}</tr></table></div>
+    <div class="tbl-wrap"><table class="kt"><tr><th>주</th><th>증정 금액(원)</th><th>물량(kg)</th><th>주간 매출 대비</th></tr>
+      ${GV.map((z) => `<tr><th>${wkLabel(x, z.wk)}</th><td>${f0(krw(z))}</td><td>${f1(kg(z))}</td><td>${sale(z.wk) ? pc1(krw(z) / sale(z.wk)) : '-'}</td></tr>`).join('')}</table></div>
     <div class="st-two"><div><h4 class="st-h4">SKU별 (${wkLabel(x, g.wk)} 주)</h4><table class="kt"><tr><th>SKU</th><th>원</th><th>kg</th></tr>${g.skus.map((z) => `<tr><th>${esc(z.n)}</th><td>${f0(z.krw)}</td><td>${f1(z.kg)}</td></tr>`).join('')}</table></div>
       <div><h4 class="st-h4">점포별</h4><table class="kt"><tr><th>점포</th><th>원</th><th>kg</th></tr>${stores.slice(0, 6).map((z) => `<tr><th><span class="muted sm">${z.g}</span> ${esc(z.n)}</th><td>${f0(z.krw)}</td><td>${f1(z.kg)}</td></tr>`).join('')}</table></div></div></div>`;
 }

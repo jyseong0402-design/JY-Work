@@ -458,22 +458,31 @@ function render(root, s) {
   // 월별 추이
   const M = s.monthly;
   const mons = M ? Object.keys(M.sales).map(Number).sort((a, b) => a - b) : [];
-  const monTable = mons.length ? `<table class="kt"><thead><tr><th></th>${mons.map((x) => `<th>${x}월${x === m ? '<br><small>(진행 중)</small>' : ''}</th>`).join('')}</tr></thead><tbody>
-    <tr><th>매출(백만원)</th>${mons.map((x) => `<td>${f1(M.sales[x])}</td>`).join('')}</tr>
-    <tr><th>물량(kg)</th>${mons.map((x) => `<td>${f0(M.kg[x])}</td>`).join('')}</tr>
-    <tr><th>단가(원/kg)</th>${mons.map((x) => `<td>${f0(M.price[x])}</td>`).join('')}</tr>
-    ${s.x?.lossType ? `<tr><th>로스(kg) <small class="muted">유형별</small></th>${mons.map((x) => { const v = s.x.lossType.months[x]; return `<td>${v ? f0(v.total) : '-'}</td>`; }).join('')}</tr>
-    <tr><th>로스율</th>${mons.map((x) => { const v = s.x.lossType.months[x]; return `<td>${v ? `${f1(v.rate * 100)}%` : '-'}</td>`; }).join('')}</tr>` : `<tr><th>직납 로스(kg)</th>${mons.map((x) => `<td>${M.loss[x] !== undefined ? f0(M.loss[x]) : '-'}</td>`).join('')}</tr>
-    <tr><th>로스율</th>${mons.map((x) => { const b = M.lossKg?.[x] || M.kg[x]; return `<td>${M.loss[x] !== undefined && b ? `${f1((M.loss[x] / b) * 100)}%` : '-'}</td>`; }).join('')}</tr>`}
+  // (1.47.0~) 달이 아래로(최근이 위)
+  const lossCells = (x) => { if (s.x?.lossType) { const v = s.x.lossType.months[x]; return `<td>${v ? f0(v.total) : '-'}</td><td>${v ? `${f1(v.rate * 100)}%` : '-'}</td>`; } const b = M.lossKg?.[x] || M.kg[x]; return `<td>${M.loss[x] !== undefined ? f0(M.loss[x]) : '-'}</td><td>${M.loss[x] !== undefined && b ? `${f1((M.loss[x] / b) * 100)}%` : '-'}</td>`; };
+  const monTable = mons.length ? `<table class="kt"><thead><tr><th>월</th><th>매출(백만원)</th><th>물량(kg)</th><th>단가(원/kg)</th><th>${s.x?.lossType ? '로스(kg) <small class="muted">유형별</small>' : '직납 로스(kg)'}</th><th>로스율</th></tr></thead><tbody>
+    ${[...mons].reverse().map((x) => `<tr class="${x === m ? 'st-open' : x === m - 1 ? 'st-last' : ''}"><th>${x}월${x === m ? ' <small>(진행 중)</small>' : ''}</th><td><b>${f1(M.sales[x])}</b></td><td>${f0(M.kg[x])}</td><td>${f0(M.price[x])}</td>${lossCells(x)}</tr>`).join('')}
   </tbody></table>` : '<p class="muted sm">비교시트가 없어 월별 추이를 못 읽었습니다.</p>';
   const monChart = mons.length ? bars(mons.map((x) => M.sales[x]), mons.map((x) => `${x}월`), { fmt: f1, hi: mons.indexOf(m), unit: '백만원' }) : '';
   // SKU 주간
   const W = s.sku;
   const wN = W?.weeks?.length || 0, wShow = Math.min(8, wN), w0 = wN - wShow;
   const wi = W ? skuWeekIdx(s) : -1; // 마지막으로 다 끝난 주
-  const skuTable = wN ? `<table class="kt st-sku"><thead><tr><th>품목 · SKU</th>${W.weeks.slice(w0).map((d, j) => `<th>${md(d)}~${w0 + j > wi ? '<br><small>(진행 중)</small>' : ''}</th>`).join('')}<th>전주 대비</th></tr></thead><tbody>
-    ${W.rows.filter((r) => r.v.some((v) => v > 0)).map((r) => { const a = r.v[wi], b = r.v[wi - 1]; const dup = r.lv === 2 && (W.dups || []).some((d) => d.name === r.name); return `<tr class="lv${r.lv}${dup ? ' st-dup' : ''}"><th>${esc(r.name)}${dup ? ' <small title="같은 SKU가 두 품목군에 있어 소계에 중복 계산됨 (원본 시트 확인)">⚠ 중복</small>' : ''}</th>${r.v.slice(w0).map((v) => `<td>${v ? f0(v) : '-'}</td>`).join('')}<td class="${a > b ? 'plus' : a < b ? 'minus' : ''}">${b ? ratePct(a, b) : '-'}</td></tr>`; }).join('')}
-  </tbody></table><p class="muted sm">주 = 일요일~토요일. 전주 대비 = 다 끝난 마지막 주(${wi >= 0 ? md(W.weeks[wi]) : '-'}~)와 그 전 주</p>` : '<p class="muted sm">SKU 주간 시트를 못 읽었습니다.</p>';
+  // (1.47.0~) 주가 아래로(최근이 위): 품목군 합계 표 + 품목군별 SKU 표(접힘)
+  const skuTable = wN ? (() => {
+    const rowsAll = W.rows.filter((r) => r.v.some((v) => v > 0));
+    const wIdx = Array.from({ length: wShow }, (_, j) => w0 + j).reverse();
+    const trs = (cols) => wIdx.map((i) => `<tr class="${i > wi ? 'st-open' : i === wi ? 'st-last' : ''}"><th>${md(W.weeks[i])}~${i > wi ? ' <small>(진행 중)</small>' : i === wi ? ' <small>◀ 지난주</small>' : ''}</th>${cols.map((r) => `<td${r.lv <= 0 ? ' class="st-colTot"' : ''}>${r.v[i] ? f0(r.v[i]) : '-'}</td>`).join('')}</tr>`).join('');
+    const foot = (cols) => `<tr class="st-foot"><th>전주 대비</th>${cols.map((r) => { const a = r.v[wi], b = r.v[wi - 1]; return `<td class="${a > b ? 'st-up' : a < b ? 'st-dn' : ''}">${b ? ratePct(a, b) : '-'}</td>`; }).join('')}</tr>`;
+    const isDup = (r) => r.lv === 2 && (W.dups || []).some((d) => d.name === r.name);
+    const th = (cols) => `<tr><th>주</th>${cols.map((r) => `<th>${esc(r.name)}${isDup(r) ? ' <small class="st-dn" title="같은 SKU가 두 품목군에 있어 소계에 중복 계산됨 (원본 시트 확인)">⚠ 중복</small>' : ''}</th>`).join('')}</tr>`;
+    const tbl = (cols) => `<div class="tbl-wrap"><table class="kt st-sku">${th(cols)}${trs(cols)}${foot(cols)}</table></div>`;
+    const tops = rowsAll.filter((r) => r.lv < 2);
+    const groups = []; let cur = null;
+    for (const r of rowsAll) { if (r.lv === 1) { cur = { g: r, kids: [] }; groups.push(cur); } else if (r.lv === 2 && cur) cur.kids.push(r); }
+    const det = groups.filter((x) => x.kids.length).map((x) => { const d = x.kids.filter(isDup).length; return `<details class="st-det"${d ? ' open' : ''}><summary>${esc(x.g.name)} SKU ${x.kids.length}개${d ? ' <b class="st-dn">⚠ 중복</b>' : ''}</summary>${tbl(x.kids)}</details>`; }).join('');
+    return `${tbl(tops)}<h4 class="st-h4">품목군별 SKU <small class="muted">누르면 펼침</small></h4>${det}<p class="muted sm">주 = 일요일~토요일. 전주 대비 = 다 끝난 마지막 주(${wi >= 0 ? md(W.weeks[wi]) : '-'}~)와 그 전 주</p>`;
+  })() : '<p class="muted sm">SKU 주간 시트를 못 읽었습니다.</p>';
   // 창고 수불
   const ledRow = (x) => { const c = cover(x.endEa, x.outEa, dayOf(s)); return `<tr class="${x.endEa <= 0 && x.outEa > 0 ? 'st-out' : c !== null && c < 7 ? 'st-low' : ''}"><th>${esc(x.item)}</th><td>${f0(x.open)}</td><td>${f0(x.inEa)}</td><td>${f0(x.outEa)}</td><td>${x.aj ? f0(x.aj) : '-'}</td><td><b>${f0(x.endEa)}</b></td><td>${f2(x.endTon)}</td><td>${c === null ? '-' : f1(c)}</td></tr>`; };
   const ledTable = L.cur.length ? `<table class="kt"><thead><tr><th>품목</th><th>기초(ea)</th><th>입고</th><th>출고</th><th>폐기(aj)</th><th>기말</th><th>기말(톤)</th><th>재고일수</th></tr></thead><tbody>
