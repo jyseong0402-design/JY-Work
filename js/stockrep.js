@@ -260,21 +260,30 @@ function drawV(el, spec) {
         if (!v) return;
         const y1 = y(acc + v), y0 = y(acc);
         const gap = acc > 0 ? 1 : 0; // 쌓인 칸 사이 틈
-        svg += `<rect x="${x(i) - bw / 2}" y="${y1}" width="${bw}" height="${Math.max(0.5, y0 - y1 - gap)}" rx="${j === S.length - 1 || S.length === 1 ? 2 : 0}" fill="${s.color}"${i === spec.hi ? '' : spec.hi !== undefined && spec.hi >= 0 ? ' opacity=".75"' : ''}/>`;
+        const op = spec.open !== undefined && i >= spec.open ? ' opacity=".4"' : i === spec.hi || spec.hi === undefined || spec.hi < 0 ? '' : ' opacity=".8"';
+        svg += `<rect x="${x(i) - bw / 2}" y="${y1}" width="${bw}" height="${Math.max(0.5, y0 - y1 - gap)}" rx="${j === S.length - 1 || S.length === 1 ? 2 : 0}" fill="${s.color}"${op}/>`;
         acc += v;
       });
       if (spec.totals && tot[i] && n <= 16) svg += `<text class="vl" x="${x(i)}" y="${y(tot[i]) - 5}" text-anchor="middle">${fmt(tot[i])}</text>`;
     }
   }
   for (const r of refs) svg += `<line class="ref" x1="${L}" x2="${W - R}" y1="${y(r.v)}" y2="${y(r.v)}"/><text class="rl" x="${W - R}" y="${y(r.v) - 5}" text-anchor="end">${esc(r.label)}</text>`;
+  const op0 = spec.open !== undefined ? spec.open : n; // 진행 중 기간부터는 점선·빈 점
   for (const s of Ln) {
     const pts = s.vals.map((v, i) => (v === null || v === undefined ? null : [x(i), y(v)]));
-    let d = '', pen = false;
-    pts.forEach((p) => { if (!p) { pen = false; return; } d += `${pen ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`; pen = true; });
+    let d = '', dOpen = '', pen = false, prev = null;
+    pts.forEach((p, i) => {
+      if (!p) { pen = false; prev = null; return; }
+      const c = `${p[0].toFixed(1)},${p[1].toFixed(1)}`;
+      if (i >= op0 && !s.dash) { if (prev) dOpen += `M${prev[0].toFixed(1)},${prev[1].toFixed(1)}L${c}`; }
+      else d += `${pen ? 'L' : 'M'}${c}`;
+      pen = true; prev = p;
+    });
     svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2"${s.dash ? ' stroke-dasharray="5 4"' : ''}/>`;
-    if (!s.dash) pts.forEach((p) => { if (p && n <= 40) svg += `<circle cx="${p[0]}" cy="${p[1]}" r="${n > 20 ? 2.5 : 4}" fill="${s.color}" stroke="var(--panel)" stroke-width="2"/>`; });
+    if (dOpen) svg += `<path d="${dOpen}" fill="none" stroke="${s.color}" stroke-width="2" stroke-dasharray="3 4" opacity=".7"/>`;
+    if (!s.dash) pts.forEach((p, i) => { if (p && n <= 40) svg += i >= op0 ? `<circle cx="${p[0]}" cy="${p[1]}" r="${n > 20 ? 2.5 : 4}" fill="var(--panel)" stroke="${s.color}" stroke-width="2"/>` : `<circle cx="${p[0]}" cy="${p[1]}" r="${n > 20 ? 2.5 : 4}" fill="${s.color}" stroke="var(--panel)" stroke-width="2"/>`; });
     const li = pts.map((p, i) => (p ? i : -1)).filter((i) => i >= 0).pop();
-    if (s.endLabel && li !== undefined) svg += `<text class="vl" x="${pts[li][0]}" y="${pts[li][1] - 9}" text-anchor="middle">${fmt(s.vals[li])}</text>`;
+    if (s.endLabel && li !== undefined) svg += `<text class="vl" x="${pts[li][0]}" y="${refs.some((r) => Math.abs(y(r.v) - pts[li][1]) < 18) ? pts[li][1] + 18 : pts[li][1] - 9}" text-anchor="middle">${fmt(s.vals[li])}</text>`;
   }
   const every = Math.max(1, Math.ceil(n / Math.max(1, (W - L - R) / (spec.xw || 38))));
   spec.labels.forEach((lb, i) => { if (i % every === 0 || i === n - 1 && n - 1 - (Math.floor((n - 1) / every) * every) >= every / 2) svg += `<text class="ax${i === spec.hi ? ' hi' : ''}" x="${x(i)}" y="${H - 8}" text-anchor="middle">${esc(lb)}</text>`; });
@@ -384,8 +393,9 @@ function salesTab(s, r) {
   const stacks = st.met === 'p' ? [] : items.map((n, i) => ({ name: n, color: COL(i), vals: periods.map((p) => num(p.row[st.met][i + 1])) }));
   const lines = st.met === 'p' ? [{ name: '평균 단가', color: 'var(--text)', vals: periods.map((p) => p.row.p[0] || null), endLabel: true }] : [];
   if (st.per === 'm' && C.k === 'all' && st.met === 's' && C.tgt) lines.push({ name: '월 목표', color: 'var(--muted)', dash: true, vals: periods.map((p) => C.tgt[p.key] || null) });
+  const openAt = periods.findIndex((p) => p.open);
   const spec = {
-    labels: periods.map((p) => p.lab), hi, stacks, lines, unit: M.unit, fmt: M.tf, totals: st.met !== 'p', minAuto: st.met === 'p', h: 250, xw: st.per === 'd' ? 30 : 40,
+    labels: periods.map((p) => p.lab), hi, stacks, lines, open: openAt >= 0 ? openAt : undefined, unit: M.unit, fmt: M.tf, totals: st.met !== 'p', minAuto: st.met === 'p', h: 250, xw: st.per === 'd' ? 30 : 40,
     aria: `${C.name} ${title} ${M.name}`,
     tip: (i) => { const p = periods[i]; const rows = st.met === 'p' ? [[null, '평균', `${f0(p.row.p[0])}원/kg`], ...items.map((n, j) => [COL(j), n, f0(p.row.p[j + 1])])] : [[null, '합계', `${M.fmt(p.row[st.met][0])}`], ...items.map((n, j) => [COL(j), n, M.fmt(p.row[st.met][j + 1])]).filter((x) => x[2] !== '0' && x[2] !== '0.00')]; return tipRows(p.full, rows); },
   };
@@ -394,7 +404,8 @@ function salesTab(s, r) {
   const trs = [...periods].reverse().map((p, idx, arr) => {
     const nx = arr[idx + 1];
     const v = p.row[st.met];
-    return `<tr${p.open ? ' class="sr-open"' : ''}><th>${esc(p.full)}</th><td><b>${M.fmt(v[0])}</b></td>${showTgt ? `<td>${C.tgt[p.key] ? f1(C.tgt[p.key]) : '-'}</td><td>${C.tgt[p.key] ? `${Math.round((v[0] / C.tgt[p.key]) * 100)}%` : '-'}</td>` : ''}${items.map((_, j) => `<td>${num(v[j + 1]) ? M.fmt(v[j + 1]) : '-'}</td>`).join('')}${nx ? chgTd(v[0], nx.row[st.met][0]) : '<td>-</td>'}</tr>`;
+    const cls = [p.open ? 'sr-open' : '', idx >= 14 ? 'sr-more' : ''].filter(Boolean).join(' ');
+    return `<tr${cls ? ` class="${cls}"` : ''}><th>${esc(p.full)}</th><td><b>${M.fmt(v[0])}</b></td>${showTgt ? `<td>${C.tgt[p.key] ? f1(C.tgt[p.key]) : '-'}</td><td>${C.tgt[p.key] ? `${Math.round((v[0] / C.tgt[p.key]) * 100)}%` : '-'}</td>` : ''}${items.map((_, j) => `<td>${num(v[j + 1]) ? M.fmt(v[j + 1]) : '-'}</td>`).join('')}${nx ? chgTd(v[0], nx.row[st.met][0]) : '<td>-</td>'}</tr>`;
   }).join('');
   const table = `<table class="kt sr-t"><thead><tr><th>${title}</th><th>합계</th>${showTgt ? '<th>목표</th><th>달성</th>' : ''}${items.map((n, j) => `<th><i class="sw" style="background:${COL(j)}"></i>${esc(n)}</th>`).join('')}<th>직전 대비</th></tr></thead><tbody>${trs}</tbody></table>`;
   return `
@@ -403,6 +414,7 @@ function salesTab(s, r) {
     <p class="sr-sum">${summary}</p>
     ${chartBox(spec)}
     <div class="tbl-wrap">${table}</div>
+    ${periods.length > 14 ? `<button type="button" class="btn sm sr-moreBtn">▾ 전체 ${periods.length}개 보기</button>` : ''}
     <p class="muted sm sr-foot">원본: ${esc(C.k === 'all' ? "'1 daily report(일자별 품목실적)'" : `'daily report(${C.name.replace(' ', '')})'`)} · 매출 백만원(환율 ${s.kpi?.fx || 18.5}) · 단가 = 매출 ÷ 물량 · ${st.per === 'd' ? '전월 1일부터 기준일까지' : st.per === 'w' ? '최근 12주, 주 = 일~토' : '이번 달은 진행 중'}${st.per !== 'd' ? ' · 흐린 줄 = 진행 중' : ''}</p>`;
 }
 
@@ -420,7 +432,7 @@ function storeTab(s, r) {
   const cols = data.cols;
   const grps = cols.map((c, i) => ({ ...c, i })).filter((c) => c.k === 'grp' && periods.some((p) => num(p.v[c.i])));
   const spec = {
-    labels: periods.map((p) => p.lab), hi: periods.length - 1, unit: '백만원', fmt: f1, h: 240, xw: st.sper === 'd' ? 30 : 40,
+    labels: periods.map((p) => p.lab), hi: periods.length - 1, unit: '백만원', fmt: f1, h: 240, open: (() => { const o = periods.findIndex((p) => p.open); return o >= 0 ? o : undefined; })(), xw: st.sper === 'd' ? 30 : 40,
     lines: grps.map((g, j) => ({ name: g.n, color: COL(j), vals: periods.map((p) => num(p.v[g.i]) / 1e6) })),
     aria: '채널별 점포 매출',
     tip: (i) => tipRows(periods[i].full, grps.map((g, j) => [COL(j), g.n, mil(periods[i].v[g.i])])),
@@ -444,26 +456,28 @@ function storeTab(s, r) {
 
 /* ---------- ③ 발주-입고 ---------- */
 function orderTab(s) {
-  const O = s.x?.orders;
-  if (!O?.length) return '<p class="muted">\'2-1 (직납)발주-입고량 차이\' 시트를 읽지 못했습니다.</p>';
-  const wks = [...new Set(O.flatMap((o) => o.weeks.map((w) => w.wk)))].sort((a, b) => a - b).slice(-10);
+  const O0 = s.x?.orders;
+  if (!O0?.length) return '<p class="muted">\'2-1 (직납)발주-입고량 차이\' 시트를 읽지 못했습니다.</p>';
+  const wks = [...new Set(O0.flatMap((o) => o.weeks.map((w) => w.wk)))].sort((a, b) => a - b).slice(-10);
+  const O = O0.filter((o) => o.weeks.some((w) => wks.includes(w.wk) && w.order > 0)); // 최근 10주에 발주 없는 채널(케이마켓 등)은 뺌
+  const stale = O0.filter((o) => !O.includes(o)).map((o) => o.name);
   const rate = (o, wk) => { const w = o.weeks.find((x) => x.wk === wk); return w && w.order ? w.ship / w.order : null; };
   const spec = {
     labels: wks.map((w) => `w${w}`), hi: wks.length - 1, unit: '이행률 %', fmt: (v) => f0(v), h: 230, minAuto: true,
-    lines: O.map((o, j) => ({ name: o.name, color: COL(j), vals: wks.map((wk) => { const v = rate(o, wk); return v === null ? null : v * 100; }), endLabel: true })),
+    lines: O.map((o, j) => ({ name: o.name, color: COL(j), vals: wks.map((wk) => { const v = rate(o, wk); return v === null ? null : v * 100; }), endLabel: O.length === 1 })),
     refs: [{ v: 100, label: '100% = 발주만큼 출고' }],
     aria: '직납 발주 대비 출고 이행률',
     tip: (i) => tipRows(`w${wks[i]}`, O.map((o, j) => { const w = o.weeks.find((x) => x.wk === wks[i]); return [COL(j), o.name, w ? `${f0(w.ship)} / ${f0(w.order)}kg (${pc1(w.ship / w.order)})` : '-']; })),
   };
   const lastWk = wks[wks.length - 1];
   const summary = O.map((o) => { const v = rate(o, lastWk); return v === null ? '' : `${esc(o.name)} <b class="${v < 0.9 ? 'sr-dn' : ''}">${pc1(v)}</b>`; }).filter(Boolean).join(' · ');
-  const table = `<table class="kt sr-t"><thead><tr><th>주차</th>${O.map((o) => `<th colspan="3">${esc(o.name)}</th>`).join('')}</tr><tr><th></th>${O.map(() => '<th>발주</th><th>출고</th><th>이행률</th>').join('')}</tr></thead><tbody>
+  const table = `<table class="kt sr-t"><thead><tr><th>주차</th>${O.map((o) => `<th colspan="3" class="sr-grp">${esc(o.name)}</th>`).join('')}</tr><tr><th></th>${O.map(() => '<th>발주</th><th>출고</th><th>이행률</th>').join('')}</tr></thead><tbody>
     ${[...wks].reverse().map((wk) => `<tr><th>w${wk}</th>${O.map((o) => { const w = o.weeks.find((x) => x.wk === wk); if (!w) return '<td>-</td><td>-</td><td>-</td>'; const v = w.order ? w.ship / w.order : null; return `<td>${f0(w.order)}</td><td>${f0(w.ship)}</td><td class="${v !== null && v < 0.9 ? 'sr-dn' : ''}">${pc1(v)}</td>`; }).join('')}</tr>`).join('')}</tbody></table>`;
   const skus = O.filter((o) => o.skus?.length).map((o) => `<div class="sr-mini"><b>${esc(o.name)}</b><ul>${o.skus.filter((k) => k.short > 0).map((k) => `<li><span>${esc(k.n)}</span><span>미납 <b>${f0(k.short)}</b> / 발주 ${f0(k.order)}kg</span></li>`).join('') || '<li class="muted">미납 없음</li>'}</ul></div>`).join('');
   return `<p class="sr-sum">w${lastWk} 이행률 — ${summary}</p>${chartBox(spec)}
     <div class="tbl-wrap">${table}</div>
     ${skus ? `<h4 class="sr-h4">최근 4주 미납 많은 SKU</h4><div class="sr-minis">${skus}</div>` : ''}
-    <p class="muted sm sr-foot">원본: '2-1 (직납)발주-입고량 차이' · 이행률 = 출고 ÷ 발주(kg) · 90% 미만 빨강 · 마지막 주는 진행 중일 수 있음</p>`;
+    <p class="muted sm sr-foot">원본: '2-1 (직납)발주-입고량 차이' · 이행률 = 출고 ÷ 발주(kg) · 90% 미만 빨강 · 마지막 주는 진행 중일 수 있음${stale.length ? ` · 최근 10주 발주 없음: ${esc(stale.join(', '))}` : ''}</p>`;
 }
 
 /* ---------- ④ 로스 ---------- */
@@ -476,21 +490,21 @@ function lossTab(s) {
     const ms = Object.keys(LT.months).map(Number).sort((a, b) => a - b);
     const TY = [['direct', '직납'], ['wh', '창고'], ['spec', '특정 폐기'], ['oneplus', '특정 1+1']];
     const spec = {
-      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: 'kg', fmt: f0, totals: false, h: 230,
-      stacks: TY.map(([k, n], j) => ({ name: n, color: COL(j), vals: ms.map((m) => num(LT.months[m][k]?.loss)) })),
+      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: 'kg', open: ms.indexOf(curM) >= 0 ? ms.indexOf(curM) : undefined, fmt: f0, totals: false, h: 230,
+      stacks: TY.filter(([k]) => k !== 'oneplus').map(([k, n], j) => ({ name: n, color: COL(j), vals: ms.map((m) => num(LT.months[m][k]?.loss)) })), // 1+1은 합계에 안 들어가서 막대에서 뺌(표에만)
       aria: '월별 유형별 로스 kg',
       tip: (i) => { const o = LT.months[ms[i]]; return tipRows(`${ms[i]}월${ms[i] === curM ? ' (진행 중)' : ''}`, [...TY.map(([k, n], j) => [COL(j), n, `${f0(o[k]?.loss)}kg`]), [null, '로스율(1+1 제외)', pc1(o.rate)]]); },
     };
     const rateSpec = {
-      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: '로스율 %', fmt: f1, h: 180, minAuto: false,
-      lines: [{ name: '전체 로스율 (1+1 제외)', color: 'var(--sr1)', vals: ms.map((m) => LT.months[m].rate * 100), endLabel: true }],
+      labels: ms.map((m) => `${m}월`), hi: ms.indexOf(curM), unit: '로스율 %', open: ms.indexOf(curM) >= 0 ? ms.indexOf(curM) : undefined, fmt: f1, h: 180, minAuto: false,
+      lines: [{ name: '전체 로스율 (1+1 제외)', color: 'var(--sr1)', vals: ms.map((m) => LT.months[m].rate * 100) }],
       refs: LD?.target ? [{ v: LD.target * 100, label: `직납 목표 ${f0(LD.target * 100)}%` }] : [],
       aria: '월별 로스율',
       tip: (i) => tipRows(`${ms[i]}월`, [[null, '로스', `${f0(LT.months[ms[i]].total)}kg / 물량 ${f0(LT.months[ms[i]].qty)}kg`], [null, '로스율', pc1(LT.months[ms[i]].rate)]]),
     };
     const cur = LT.months[curM], prev = LT.months[curM - 1];
     html += `<p class="sr-sum">${cur ? `${curM}월(진행 중) 로스 <b>${f0(cur.total)}kg</b> · 물량 대비 <b>${pc1(cur.rate)}</b>${prev ? ` · 전월 ${pc1(prev.rate)}` : ''}${cur.oneplus?.loss ? ` · 1+1 ${f0(cur.oneplus.loss)}kg 별도` : ''}` : ''}</p>
-      <h4 class="sr-h4">월별 유형별 로스 (kg)</h4>${chartBox(spec)}
+      <h4 class="sr-h4">월별 유형별 로스 (kg) <small class="muted">직납 + 창고 + 특정 폐기 = 합계, 1+1은 표에만</small></h4>${chartBox(spec)}
       <h4 class="sr-h4">월별 로스율</h4>${chartBox(rateSpec)}
       <div class="tbl-wrap"><table class="kt sr-t"><thead><tr><th>월</th>${TY.map(([, n], j) => `<th><i class="sw" style="background:${COL(j)}"></i>${n}</th>`).join('')}<th>합계<br><small>1+1 제외</small></th><th>판매 물량</th><th>로스율</th></tr></thead><tbody>
       ${[...ms].reverse().map((m) => { const o = LT.months[m]; return `<tr${m === curM ? ' class="sr-open"' : ''}><th>${m}월${m === curM ? ' (진행 중)' : ''}</th>${TY.map(([k]) => `<td>${o[k]?.loss ? f0(o[k].loss) : '-'}</td>`).join('')}<td><b>${f0(o.total)}</b></td><td>${f0(o.qty)}</td><td>${pc1(o.rate)}</td></tr>`; }).join('')}</tbody></table></div>`;
@@ -529,7 +543,7 @@ function invTab(r) {
   };
   const names = (L) => L.slice(0, 4).map((x) => `${esc(x.n)} ${f1(x.days)}일`).join(', ') + (L.length > 4 ? ' …' : '');
   const summary = `${I.round ? `${I.round}차 ` : ''}다음 입고 <b>${I.inDate ? md(I.inDate) : '-'}</b> · 입고 전에 떨어지는 품목 <b class="${low.length ? 'sr-dn' : ''}">${low.length}개</b>${low.length ? ` (${names(low)})` : ''}${lean.length ? ` · 입고 후에도 7일 안에 떨어지는 품목 <b class="sr-warn">${lean.length}개</b> (${lean.slice(0, 3).map((x) => `${esc(x.n)} ${f1(x.afterDays)}일`).join(', ')})` : ''}`;
-  const table = `<table class="kt sr-t"><thead><tr><th>품목</th><th>금일 재고<br><small>박스</small></th><th>일평균 판매<br><small>롯데</small></th><th><br><small>이마트</small></th><th><br><small>합계</small></th><th>재고 소요일</th><th>소진 예상일</th><th>다음 입고량</th><th>입고 후 재고</th><th>입고 후 소요일</th><th>소진 예상일</th></tr></thead><tbody>
+  const table = `<table class="kt sr-t"><thead><tr><th rowspan="2">품목</th><th rowspan="2">금일 재고<br><small>박스</small></th><th colspan="3" class="sr-grp">일평균 판매 (박스)</th><th colspan="2" class="sr-grp">지금 재고로</th><th colspan="4" class="sr-grp">다음 입고 후</th></tr><tr><th>롯데</th><th>이마트</th><th>합계</th><th>소요일</th><th>소진 예상일</th><th>입고량</th><th>재고</th><th>소요일</th><th>소진 예상일</th></tr></thead><tbody>
     ${rows.map((x) => `<tr class="${short(x) ? 'sr-fall' : ''}"><th>${short(x) ? '⚠ ' : ''}${esc(x.n)}</th><td><b>${f0(x.stock)}</b></td><td>${x.lotte ? f1(x.lotte) : '-'}</td><td>${x.emart ? f1(x.emart) : '-'}</td><td>${f1(x.sum)}</td><td class="${short(x) ? 'sr-dn' : ''}">${f1(x.days)}일</td><td>${x.dayTo ? md(x.dayTo) : '-'}</td><td>${f0(x.inQty)}</td><td>${f0(x.after)}</td><td class="${thin(x) ? 'sr-warn' : ''}">${f1(x.afterDays)}일</td><td>${x.afterTo ? md(x.afterTo) : '-'}</td></tr>`).join('')}</tbody></table>`;
   return `<p class="sr-sum">${summary}</p>
     <div class="sr-legend"><span><i style="background:var(--sr1)"></i>지금 재고로 버티는 날</span><span><i style="background:var(--sr3);opacity:.35"></i>다음 입고 후</span><span><i style="background:var(--danger)"></i>⚠ 입고 전에 떨어짐</span></div>
@@ -559,6 +573,8 @@ export function renderReport(root, s) {
       ${body}
     </div>`;
   drawAll(root);
+  root.classList.remove('sr-all');
+  root.querySelectorAll('.sr-moreBtn').forEach((b) => { const n = root.querySelectorAll('.sr-t tbody tr').length; b.onclick = () => { const on = root.classList.toggle('sr-all'); b.textContent = on ? '▴ 최근 14개만 보기' : `▾ 전체 ${n}개 보기`; }; });
   root.querySelector('.sr-tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; st.tab = b.dataset.tab; save(); renderReport(root, s); };
   root.querySelectorAll('.sr-seg').forEach((g) => { g.onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; st[g.dataset.k] = b.dataset.v; save(); renderReport(root, s); }; });
   if (ro) ro.disconnect();

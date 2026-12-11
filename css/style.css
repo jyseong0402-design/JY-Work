@@ -1477,3 +1477,8 @@ dialog.editor.drop-on .ed-note { outline: 3px dashed var(--primary); outline-off
   .sr-page { box-shadow: none; border: 0; }
 }
 .sr-warn { color: var(--warn); }
+.sr-t thead th:first-child { text-align: left; }
+.sr-t thead th.sr-grp { text-align: center; border-bottom: 1px solid var(--line); }
+.sr-t tr.sr-more { display: none; }
+.sr-all .sr-t tr.sr-more { display: table-row; }
+.sr-moreBtn { margin: 6px 0 0; }
