@@ -34,7 +34,10 @@ const itemsCol = () => fb.collection(db, 'users', user.uid, 'items');
 const inkCol = () => fb.collection(db, 'users', user.uid, 'ink');
 const photoCol = () => fb.collection(db, 'users', user.uid, 'photos');
 const docId = (kind, id) => `${kind}_${id}`;
-const clean = (o) => JSON.parse(JSON.stringify(o)); // undefined 제거
+// Firestore는 배열 안의 배열을 못 받음 → 안쪽 배열은 {__a:[…]}로 싸서 보내고, 받을 때 다시 배열로 (한 건이 400건 묶음 전체를 막지 않게, 1.47.1~)
+const nest = (v, inArr = false) => (Array.isArray(v) ? (inArr ? { __a: v.map((x) => nest(x, true)) } : v.map((x) => nest(x, true))) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, nest(x)])) : v);
+const unNest = (v) => (Array.isArray(v) ? v.map(unNest) : v && typeof v === 'object' ? (Object.keys(v).length === 1 && Array.isArray(v.__a) ? v.__a.map(unNest) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unNest(x)]))) : v);
+const clean = (o) => nest(JSON.parse(JSON.stringify(o))); // undefined 제거 + 배열 속 배열 감싸기
 
 async function track(p) {
   emit({ pending: state.pending + 1, status: user ? 'syncing' : state.status });
@@ -85,7 +88,7 @@ async function initialMerge() {
   const toRemote = [];
   const seen = new Set();
   remote.forEach((d) => {
-    const r = d.data();
+    const r = unNest(d.data());
     const key = `${r.kind}:${r.id}`;
     seen.add(key);
     const local = data[r.kind]?.find((x) => x.id === r.id);
@@ -137,7 +140,7 @@ function listen() {
     const list = [];
     snap.docChanges().forEach((ch) => {
       if (ch.type === 'removed' || ch.doc.metadata.hasPendingWrites) return;
-      const r = ch.doc.data();
+      const r = unNest(ch.doc.data());
       const local = data[r.kind]?.find((x) => x.id === r.id);
       const lu = local?.updatedAt || '';
       if (r.deleted ? local && lu <= r.updatedAt : lu < r.updatedAt) list.push(r);
