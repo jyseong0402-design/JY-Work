@@ -107,16 +107,31 @@ function parseImpTable(XLSX, wb) {
       if (!(m >= 1 && m <= 12)) continue;
       out[m] = { n: num(x[cN]), ton: num(x[cT]), per: cP >= 0 ? num(x[cP]) : 0, cost: cC >= 0 ? num(x[cC]) : 0, kg: num(x[cK]) };
     }
+    fillImp(g, out);
     return Object.keys(out).length ? out : null;
   }
   return null;
+}
+// 월별 통관 표에 아직 줄이 없는 달(11월 파일은 10월까지)은 같은 시트 위쪽 회차별 열(2행 월, '물량(톤)', '검역,검사,하역,운송')을 표와 같은 식으로 더함
+function fillImp(g, out) {
+  const row = (re, c) => g.slice(0, 40).find((x) => re.test(String((x || [])[c] ?? '').replace(/\s+/g, '')));
+  const ton = row(/^물량\(톤\)$/, 1), cost = row(/^검역,검사,하역,운송$/, 2), mon = g[1] || [];
+  if (!ton || !cost) return;
+  const sum = {};
+  for (let c = 3; c < mon.length; c++) {
+    const m = Number(mon[c]);
+    if (!(m >= 1 && m <= 12) || out[m] || !(Number(ton[c]) > 0)) continue;
+    const x = (sum[m] ||= { n: 0, ton: 0, cost: 0 });
+    x.n++; x.ton += Number(ton[c]); x.cost += Number(cost[c]) || 0;
+  }
+  for (const [m, x] of Object.entries(sum)) out[m] = { n: x.n, ton: num(x.ton), per: num(x.ton / x.n), cost: num(x.cost), kg: num(x.cost / x.ton * 1000) };
 }
 // 원장 폐기(재고 폐기 'hủy hàng …') 장소 이름
 const WASTE_LOC = [[/lotte\s*k[ýy]\s*g[ửu]i/i, '롯데 특정(위탁)'], [/lotte\s*b[áa]n\s*đ[ứu]t|lotte\s*ban\s*dut/i, '롯데 직매입'], [/emart|e-mart/i, '이마트'], [/kho|warehouse|anpha/i, '창고'], [/an\s*c[áa]t/i, 'An Cát'], [/k&k|k-?market/i, '케이마켓'], [/kamereo/i, '카메레오']];
 
 // 거래처별 매출: Summary 거래처 칸이 비어 있는데(예: 10월 이마트 0) 거래처 합 < 매출액이면, 원장 511 거래처 금액으로 채움
 //   원장 거래처명 → Summary 거래처 라벨 (THISO RETAIL = 베트남 이마트 운영사)
-const CUST_MAP = [[/lotte|lot\b|trung tâm thương mại lot/i, /롯데/], [/thiso|e-?mart/i, /이마트/], [/co\.?op|saigon co/i, /coop|쿱/i], [/win ?mart|wincommerce|masan/i, /win|윈/i], [/k-?market/i, /케이마켓|k-?market/i], [/kamereo/i, /카메레오/]];
+const CUST_MAP = [[/lotte|lot\b|trung tâm thương mại lot/i, /롯데/], [/thiso|e-?mart/i, /이마트/], [/co\.?op|saigon co/i, /coop|쿱/i], [/win ?mart|wincommerce|masan/i, /win|윈/i], [/k-?market/i, /케이마켓|k-?market/i], [/kamereo/i, /카메레오/], [/laria/i, /파머스/]];
 function fixChans(rows, gl, month) {
   const tops = rows.filter((r) => r.top && /^매출액/.test(r.label));
   if (tops.length < 2 || !gl.cust) return [];
@@ -388,7 +403,7 @@ const sum = (arr, n) => arr.slice(0, n).reduce((s, v) => s + (v || 0), 0);
 function model(k) {
   const tops = k.rows.filter((r) => r.top);
   const find = (re, nth = 0) => tops.filter((r) => re.test(r.label.replace(/\s/g, '')))[nth];
-  const kids = (r) => (r ? k.rows.filter((x) => !x.top && x.grp === r.grp) : []);
+  const kids = (r) => (r ? k.rows.filter((x) => !x.top && x.grp === r.grp && [...x.a, ...x.b].some((v) => v)) : []); // 값이 전혀 없는 예비 칸(신규거래처1·(신규품목1) 등)은 숨김
   const sales = find(/^매출액/), chan = find(/^매출액/, 1), qty = find(/매출물량/), price = find(/매출단가/);
   return {
     sales, qty, price, chan,
@@ -632,8 +647,15 @@ function pptMonth(k, rows, mm) {
   return out;
 }
 let pptCache = null;
-function pptOf(k) {
+// 2611 파일부터 장표 표에 12월까지 열이 미리 있음 → 결산월 뒤의 빈 달은 잘라서 마지막 열 = 당월이 되게 함
+function pptTrim(k) {
   const P = k.ppt;
+  if (!P || !P.months.some((m) => m > k.month)) return P;
+  const keep = P.months.map((m) => m <= k.month);
+  return { ...P, months: P.months.filter((_, j) => keep[j]), rows: P.rows.map((r) => ({ ...r, a: r.a.filter((_, j) => keep[j]) })) };
+}
+function pptOf(k) {
+  const P = pptTrim(k);
   if (!P || !k.target || !P.months.length) return P;
   const last = P.months[P.months.length - 1];
   if (last >= k.month || P.months.length !== last) return P;
@@ -669,9 +691,9 @@ const fP = (v, kind) => { // 장표 숫자 형식: 음수는 괄호, 10 이상�
 };
 // % Ach.는 시트 값이 아니라 당월 값으로 다시 계산 (10월 파일에서 시트 % Ach.가 9월 값으로 남아 있던 문제)
 //   양수 기준: 실적÷기준 / 음수 기준(적자): (실적−기준)÷|기준| / 비율(%) 행: 실적−기준(%p) — 9월 장표 숫자와 같은 방식
-//   EBITDA 행은 장표 원래 수식 그대로 1 − 실적÷기준 (=-IFERROR(AW/AY,)+1)
-const achOf = (r, base) => { const a = r.a[r.a.length - 1]; if (!base || a == null) return 0; if (r.kind === 'pct') return a - base; if (/EBITDA/i.test(r.label)) return 1 - a / base; return base > 0 ? a / base : (a - base) / Math.abs(base); };
-const fAch = (v, kind) => (kind === 'pct' ? (Math.abs(v) < 5e-4 ? '-' : `${v > 0 ? '' : '('}${Math.abs(v * 100).toFixed(1)}%p${v > 0 ? '' : ')'}`) : !v ? '-' : `${Math.round(v * 100)}%`);
+//   EBITDA 행은 장표 원래 수식 그대로 1 − 실적÷기준 (=-IFERROR(AW/AY,)+1), 2611 파일부터 실적 적자·기준 흑자면 'N/A'(null)
+const achOf = (r, base) => { const a = r.a[r.a.length - 1]; if (!base || a == null) return 0; if (r.kind === 'pct') return a - base; if (/EBITDA/i.test(r.label)) return a < 0 && base > 0 ? null : 1 - a / base; return base > 0 ? a / base : (a - base) / Math.abs(base); };
+const fAch = (v, kind) => (v === null ? 'N/A' : kind === 'pct' ? (Math.abs(v) < 5e-4 ? '-' : `${v > 0 ? '' : '('}${Math.abs(v * 100).toFixed(1)}%p${v > 0 ? '' : ')'}`) : !v ? '-' : `${Math.round(v * 100)}%`);
 const CM_GROUPS = [
   { id: 'A', name: '매출액', re: /^매출액/, unit: '백만원', acc: /^5/ },
   { id: 'B', name: '단위원가', re: /^단위원가/, unit: '원', acc: /^632|^1561/ },
@@ -725,7 +747,7 @@ function cmBullets(k, G, B) {
       const dd = x.a[i] - x.a[p], q = chanQtyOf(k, x.label);
       // 거래처별 판매물량(허브 시트) — 장표 형식 "매출 50백만원, 판매물량 8.6톤"
       const qs = q && Math.abs(q[mn - 1] || 0) >= 0.005 ? `, 판매물량 ${q[mn - 1].toFixed(1)}톤(${pm}월 ${(q[mn - 2] || 0).toFixed(1)})` : '';
-      out.push(`${x.label}: ${mn}월 매출 ${f1(x.a[i])}백만원(${pm}월 ${f1(x.a[p])})${qs}, 전월 대비 매출 ${sgn(dd, 1)}백만원(${pc0(x.a[i], x.a[p])}) ${dd >= 0 ? '성장' : '감소'}${CHK}`);
+      out.push(`${x.label}: ${mn}월 매출 ${f1(x.a[i])}백만원${Math.abs(x.a[p]) < 0.05 ? `${qs.replace(/\(.*\)/, '')}, 신규 매출 발생` : `(${pm}월 ${f1(x.a[p])})${qs}, 전월 대비 매출 ${sgn(dd, 1)}백만원(${pc0(x.a[i], x.a[p])}) ${dd >= 0 ? '성장' : '감소'}`}${CHK}`);
     }
     if (vol) { const v = vol.row; out.push(`판매물량 ${v.a[i].toFixed(1)}톤(${pm}월 ${v.a[p].toFixed(1)})${v.tgt ? `, 단기 Target ${v.tgt.toFixed(1)}톤 대비 ${Math.round(v.a[i] / v.tgt * 100)}% 달성` : ''}`); }
     const pr = pptBlock(P, /^매출단가/);
@@ -756,7 +778,7 @@ function cmBullets(k, G, B) {
   }
   if (G.id === 'D') {
     const r = B.row, d = r.a[i] - r.a[p], pr = pctRow(P, /^관리비/);
-    if (d < 0) out.push(`전월 ${f1(r.a[p])}백만원 대비 ${f1(-d)}백만원(${pc0(r.a[i], r.a[p])}) 절감${pr ? `, 매출 대비 관리비율 ${(pr.a[i] * 100).toFixed(1)}%(${pm}월 ${(pr.a[p] * 100).toFixed(1)}%)로 ${Math.abs((pr.a[i] - pr.a[p]) * 100).toFixed(1)}%p 개선` : ''}`);
+    if (d < 0) out.push(`전월 ${f1(r.a[p])}백만원 대비 ${f1(-d)}백만원(${pc0(r.a[i], r.a[p])}) 절감${pr ? `, 매출 대비 관리비율 ${(pr.a[i] * 100).toFixed(1)}%(${pm}월 ${(pr.a[p] * 100).toFixed(1)}%)로 ${Math.abs((pr.a[i] - pr.a[p]) * 100).toFixed(1)}%p ${pr.a[i] <= pr.a[p] ? '개선' : '상승'}` : ''}`);
   }
   // 세부 항목은 전월 대비 변동이 큰 순서로 최대 3개(작은 변동은 생략)
   const kids = B.kids.filter((x) => x.kind !== 'pct').map((x) => {
@@ -930,14 +952,14 @@ function kpiChecks(k) {
   // ② 품목별 매출 합계 = 매출액
   if (M.items.length && M.sales) { const g = (M.sales.a[j] || 0) - M.items.reduce((s, x) => s + (x.a[j] || 0), 0); if (Math.abs(g) >= 0.5) add('bad', `품목별 매출 합계가 매출액과 ${f1(g)}백만원 차이`); }
   // ③ 장표 표(PPT 시트)에 당월 열이 있는지
-  const P = k.ppt;
+  const P = pptTrim(k);
   if (!P) add('warn', "경영회의 장표 표('PPT…' 시트)를 찾지 못함");
   else if (P.months[P.months.length - 1] < m) add('bad', `'${P.sheet}' 시트 장표 표에 ${m}월 열이 없음 (${P.months[P.months.length - 1]}월까지) — 사이트는 Target PL 시트로 채워 보여 주는 중. 시트에 ${m}월 열 추가 필요`);
   else {
     // ④ 장표 표 % Ach.가 당월 숫자로 계산돼 있는지
     // % 행(% of revenue·% margin)도 포함 — 시트에서 나눗셈 수식을 아래로 복사하면 %p 행이 망가짐
     let par = '';
-    const bad = P.rows.filter((r) => !r.h).flatMap((r) => { if (r.lv === 1 && r.kind !== 'pct') par = r.label; return [['BGT', r.bgt, r.bAch], ['Target', r.tgt, r.tAch]].filter(([, base, sheet]) => base && Math.abs(achOf(r, base) - (sheet || 0)) > 0.015).map(([nm, base, sheet]) => ({ r, t: `${r.kind === 'pct' ? `${par} ${r.label}` : r.label} ${nm} ${fAch(sheet || 0, r.kind)} → ${fAch(achOf(r, base), r.kind)}` })); });
+    const bad = P.rows.filter((r) => !r.h).flatMap((r) => { if (r.lv === 1 && r.kind !== 'pct') par = r.label; return [['BGT', r.bgt, r.bAch], ['Target', r.tgt, r.tAch]].filter(([, base, sheet]) => base && achOf(r, base) !== null && Math.abs(achOf(r, base) - (sheet || 0)) > 0.015).map(([nm, base, sheet]) => ({ r, t: `${r.kind === 'pct' ? `${par} ${r.label}` : r.label} ${nm} ${fAch(sheet || 0, r.kind)} → ${fAch(achOf(r, base), r.kind)}` })); });
     if (bad.length) {
       const pct = bad.some((x) => x.r.kind === 'pct'), eb = bad.some((x) => /EBITDA/i.test(x.r.label) && x.r.kind !== 'pct'), plain = bad.some((x) => x.r.kind !== 'pct' && !/EBITDA/i.test(x.r.label));
       const how = [plain && `일반 행은 =IFERROR(당월실적/기준,)`, pct && `% of revenue·% margin 행은 =당월실적−기준 (%p)`, eb && `EBITDA·조정 EBITDA 행은 =-IFERROR(당월실적/기준,)+1`].filter(Boolean).join(', ');
@@ -1096,7 +1118,7 @@ function renderCmt(k) {
   }).join('');
   const qs = cmQuestions(k);
   const ask = `<details class="cm-ask"><summary>❓ 현지 문의 초안 (${qs.length}건)</summary>${qs.length ? `<ol>${qs.map((x) => `<li>${esc(x)}</li>`).join('')}</ol><button type="button" class="btn sm" id="cmAskCopy">📋 문의 목록 복사</button>` : '<p class="muted">큰 원장 변동이 없습니다.</p>'}</details>`;
-  return `<article class="rp cm"><header class="rp-head"><h2>📝 ${k.year}년 ${mn}월 경영회의 베트남 장표 코멘트</h2><p>왼쪽 표는 장표와 같은 숫자, 오른쪽은 A~E 코멘트 초안입니다. 숫자 근거와 원장을 보고 현지 확인 내용을 채운 뒤 복사해 장표에 붙이세요.</p></header>
+  return `<article class="rp cm"><header class="rp-head"><h2>📝 ${k.year}년 ${mn}월 경영회의 베트남 장표 코멘트</h2><p>표는 장표와 같은 숫자, A~E는 코멘트 초안입니다. 숫자 근거와 원장을 보고 현지 확인 내용을 채운 뒤 복사해 장표에 붙이세요.</p></header>
     <div class="cm-grid"><div class="cm-left">${table}${wasteCard(k, mn)}</div><div class="cm-right">
       <div class="cm-tools">${aiEnabled() ? '<button type="button" class="btn sm primary" id="cmAi">🤖 AI 초안 만들기</button>' : ''}<button type="button" class="btn sm" id="cmCopy">📋 코멘트 전체 복사</button><span class="muted sm" id="cmMsg">${esc(cmStatus)}</span></div>
       ${ask}${blocks}</div></div>${followCard(k, mn)}</article>`;
@@ -1443,7 +1465,7 @@ const GL_ITEM = [
 const GL_KO = [[/trade discount/i, '판매수수료(트레이드 디스카운트)'], [/refrigerated transport/i, '냉장운송비'], [/delivery fee/i, '배송비'], [/accrued for service fee/i, '물류 서비스료'], [/shui|union fee/i, '사회보험·노조비'], [/salary/i, '급여'],
   [/mooncake/i, '월병(고객 선물)'], [/customer sampling/i, '시식용 버섯'], [/sample/i, '샘플'], [/promotional support/i, '판촉 지원금'], [/carton/i, '박스 구매'], [/car rental/i, '차량 렌트'],
   [/office rental/i, '사무실 임차료'], [/rent house|apartment/i, '숙소 임차료'], [/management fee/i, '숙소 관리비'], [/legal/i, '법률 자문료'], [/health check/i, '건강검진'], [/visa/i, '비자'], [/\btrc\b/i, '체류증(TRC)'],
-  [/computer rental/i, 'PC 렌트'], [/allocating prepaid/i, '선급비용 상각'], [/accounting|audit|tax/i, '회계·세무 수수료'], [/supplies/i, '소모품']];
+  [/computer rental/i, 'PC 렌트'], [/allocating prepaid/i, '선급비용 상각'], [/accounting|audit|tax/i, '회계·세무 수수료'], [/supplies/i, '소모품'], [/uniform/i, '직원 유니폼'], [/printing and design/i, '인쇄·디자인비'], [/airline|air ?ticket/i, '항공권']];
 const GL_WHO = [[/lotte|\blot$/i, '롯데'], [/cj logistics/i, 'CJ'], [/việt nhật|viet nhat/i, '비엣냣'], [/cobi/i, 'COBI ONE'], [/jang car/i, 'Jang Car'], [/jipyong/i, '지평'], [/bệnh viện|hospital/i, '병원']];
 function glReason(k, sec, label, m) {
   // 인건비는 허브 시트 인원수·인당 급여 변동을 먼저 (시식/판매사원 = 판매비, 관리 = 관리비)

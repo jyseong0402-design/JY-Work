@@ -1193,7 +1193,7 @@ dialog.editor.drop-on .ed-note { outline: 3px dashed var(--primary); outline-off
 /* 표는 내용 폭만큼 다 보이게(가로 스크롤 없이), 코멘트는 남은 폭(최소 300px) */
 .rp.cm { padding: 22px 20px; }
 .cm-grid { display: grid; grid-template-columns: minmax(0, max-content) minmax(300px, 1fr); gap: 16px; align-items: start; }
-@media (max-width: 1100px) { .cm-grid { grid-template-columns: minmax(0, 1fr); } .cm-left { min-width: 0; } }
+/* 11·12월 열까지 찬 장표 표(약 990px)가 잘리지 않는 폭에서만 옆으로 나란히 */ @media (max-width: 1660px) { .cm-grid { grid-template-columns: minmax(0, 1fr); } .cm-left { min-width: 0; } }
 .cm-t { font-size: 12.5px; width: auto; }
 .cm-t th, .cm-t td { padding: 4px 6px; }
 .cm-t thead th { font-size: 12px; }

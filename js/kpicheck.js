@@ -139,7 +139,7 @@ export function monthBlocks(cells) {
   }
   // 같은 열 범위의 묶음이 여러 행에 있으면(연도 행·월 행 등) 아래쪽 머리글 기준으로 데이터 범위를 나눔
   blocks.sort((a, b) => a.row - b.row);
-  const maxR = Math.max(0, ...[...cells.values()].map((x) => x.r));
+  let maxR = 0; for (const x of cells.values()) if (x.r > maxR) maxR = x.r; // 큰 시트에서 Math.max(...전체 칸)은 스택이 넘침
   for (const b of blocks) {
     const next = blocks.find((o) => o.row > b.row + 1 && o.first <= b.last && o.last >= b.first);
     b.to = next ? next.row - 1 : maxR;
