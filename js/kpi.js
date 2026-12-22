@@ -371,21 +371,34 @@ async function formRun(k, make) {
 async function readFile(f) {
   const XLSX = await loadXLSX();
   const buf = await f.arrayBuffer();
-  lastFile = { name: f.name, buf }; // 🧮 양식 점검·다음 달 양식에서 다시 씀(메모리에만)
   const names = XLSX.read(buf, { bookSheets: true }).SheetNames;
   const sn = names.find((n) => /^summary/i.test(n.trim()));
+  if (!sn && names.some((n) => /삼도\s*결산/.test(n))) return { raw: true }; // 로우데이터 통합 파일(또는 예전 폐기 파일)
+  if (sn) lastFile = { name: f.name, buf }; // 🧮 양식 점검·다음 달 양식에서 다시 씀(메모리에만)
   const extra = names.filter((n) => TARGET_SHEET(n) || PPT_SHEET(n) || GL_SHEET(n) || HUB_SHEET(n) || IMP_SHEET(n));
   const wb = XLSX.read(buf, sn ? { sheets: [sn, ...extra], cellStyles: true } : {}); // cellStyles: 숨긴 행 정보
   return parseKpi(XLSX, wb, f.name);
 }
 
 async function loadFiles(files) {
-  const f = [...files].find((x) => /\.xls[xmb]?$/i.test(x.name));
-  if (!f) return toastFn('엑셀 파일(.xlsx)을 넣어주세요.');
+  const xs = [...files].filter((x) => /\.xls[xmb]?$/i.test(x.name) && !/^\x7e/.test(x.name));
+  if (!xs.length) return toastFn('엑셀 파일(.xlsx)을 넣어주세요.');
+  // KPI 파일과 로우데이터 통합 파일을 같이 넣어도 됨: KPI를 먼저 저장한 뒤 폐기물량을 채움
+  const raws = [];
+  for (const f of xs) if (await loadOne(f)) raws.push(f);
+  const msg = $('#kpiMsg');
+  for (const f of raws) {
+    msg.textContent = `「${f.name}」 폐기물량 읽는 중…`;
+    try { const t = await applyWaste(f); msg.textContent = ''; toastFn(t); render(); } catch (e) { msg.textContent = '⚠️ ' + (e.message || e); }
+  }
+}
+// KPI 파일이면 저장하고, 로우데이터 통합 파일이면 true
+async function loadOne(f) {
   const msg = $('#kpiMsg');
   msg.textContent = `「${f.name}」 읽는 중…`;
   try {
     const k = await readFile(f);
+    if (k.raw) return true;
     const prev = store.find('kpi', k.id);
     store.upsert('kpi', { ...k, loadedAt: new Date().toISOString(), notes: prev?.notes || {} });
     ui.id = k.id; ui.m = k.month;
@@ -396,6 +409,24 @@ async function loadFiles(files) {
   } catch (e) {
     msg.textContent = '⚠️ ' + (e.message || e);
   }
+  return false;
+}
+// 폐기물량을 화면의 KPI에 채움. 파일의 연도가 다르면 그 연도 KPI에
+async function applyWaste(f) {
+  const w = await readWasteFile(f);
+  if (!w || !Object.keys(w.tons).length) throw new Error("이 파일에서 '폐기물량(톤)' 표를 찾지 못했습니다.");
+  const now = store.find('kpi', ui.id);
+  const cur = !w.year || now?.year === w.year ? now : store.get().kpi.find((x) => x.year === w.year);
+  if (!cur) throw new Error(`${w.year ? `${w.year}년 ` : ''}KPI 파일을 먼저 불러와 주세요. 그다음 이 파일을 넣으면 폐기물량이 채워집니다.`);
+  const old = (cur.notes || {}).waste || {}, waste = { ...old };
+  let n = 0;
+  for (const [m, t] of Object.entries(w.tons)) {
+    if (!t && +m > cur.month) continue; // 아직 안 온 달의 빈 열(0)
+    // 지난 장표에 적힌 폐기율(r)이 있는 달은 그 율은 그대로 두고 톤만 파일 값으로
+    const o = old[m]; waste[m] = o && typeof o === 'object' && Number.isFinite(o.r) ? { t, r: o.r } : t; n++;
+  }
+  store.upsert('kpi', { id: cur.id, notes: { ...(cur.notes || {}), waste, wasteItems: w.items, wasteSrc: f.name } });
+  return `폐기물량 ${n}개월을 「${w.sheet}」 시트에서 가져왔습니다.${w.tons[cur.month] ? '' : ` (${cur.month}월 값은 파일에 없음)`}`;
 }
 
 /* ---------- 숫자 꺼내기 ---------- */
@@ -872,11 +903,11 @@ function wasteCard(k, mn) {
     <tr class="key"><th>폐기율(%)</th>${ms.map((m) => { const x = wasteOf(k, m); return `<td class="${x && x.rate > WASTE_GOAL ? 'neg' : ''}">${cell(m)}</td>`; }).join('')}</tr>
     ${kid && P ? `<tr class="sub"><th>폐기원가(백만원)</th>${ms.map((m) => { const i = P.months.indexOf(m); return `<td>${i >= 0 ? fP(kid.a[i], 'amt') : '-'}</td>`; }).join('')}</tr>` : ''}
     </tbody></table></div>
-    <div class="cm-tools"><button type="button" class="btn sm" id="wfLoad">📂 폐기 파일 불러오기</button><input type="file" id="wfIn" accept=".xlsx,.xlsm" hidden>
-      <span class="muted sm">「YYMM_베트남 폐기.xlsx」의 '삼도 결산' 시트 '삼도 폐기물량(톤)'을 월별로 채웁니다${(k.notes || {}).wasteSrc ? ` · 마지막: 「${esc(k.notes.wasteSrc)}」` : ''}</span></div>
-    <p class="muted sm">${cur ? `${mn}월 폐기율 ${(cur.rate * 100).toFixed(1)}% — 코멘트 B·메일 초안에 자동 반영` : `${mn}월 폐기물량(톤)을 입력하거나 폐기 파일을 불러오면 폐기율이 계산되어 코멘트 B·메일 초안에 들어갑니다.`}</p></div>`;
+    <div class="cm-tools"><button type="button" class="btn sm" id="wfLoad">📂 로우데이터 통합 파일 불러오기</button><input type="file" id="wfIn" accept=".xlsx,.xlsm" hidden>
+      <span class="muted sm">「YYMM_베트남 KPI 로우데이터 통합」 파일(예전 「베트남 폐기」 파일도 됨)의 '삼도 결산' 시트 '삼도 폐기물량(톤)'을 월별로 채웁니다${(k.notes || {}).wasteSrc ? ` · 마지막: 「${esc(k.notes.wasteSrc)}」` : ''}</span></div>
+    <p class="muted sm">${cur ? `${mn}월 폐기율 ${(cur.rate * 100).toFixed(1)}% — 코멘트 B·메일 초안에 자동 반영` : `${mn}월 폐기물량(톤)을 입력하거나 로우데이터 통합 파일을 불러오면 폐기율이 계산되어 코멘트 B·메일 초안에 들어갑니다.`}</p></div>`;
 }
-// 폐기 파일(YYMM_베트남 폐기.xlsx) 읽기: B열 '…폐기물량(톤)' 행 + 위쪽 월 머리글(1~12), 아래 C열 품목별 톤
+// 로우데이터 통합 파일(2611부터)·예전 폐기 파일(YYMM_베트남 폐기.xlsx) 읽기: 둘 다 '삼도 결산' 시트가 같은 모양. B열 '…폐기물량(톤)' 행 + 위쪽 월 머리글(1~12), 아래 C열 품목별 톤
 async function readWasteFile(file) {
   const KC = await import('./kpicheck.js');
   const book = await KC.openBook(await file.arrayBuffer());
@@ -900,7 +931,8 @@ async function readWasteFile(file) {
         if (typeof iv === 'number') (items[m] ||= {})[nm] = Math.round(iv * 1000) / 1000;
       }
     }
-    return { sheet: s.name, tons, items };
+    const y = cells.get((blk.row - 1) + ',' + blk.first)?.v;
+    return { sheet: s.name, tons, items, year: y >= 2020 && y < 2100 ? y : 0 };
   }
   return null;
 }
@@ -1855,15 +1887,9 @@ export function initKpi({ toast } = {}) {
       const f = e.target.files[0];
       e.target.value = '';
       try {
-        toastFn('폐기 파일 읽는 중…');
-        const w = await readWasteFile(f);
-        if (!w || !Object.keys(w.tons).length) { toastFn("이 파일에서 '폐기물량(톤)' 표를 찾지 못했습니다."); return; }
-        const c2 = store.find('kpi', cur.id), old = (c2.notes || {}).waste || {}, waste = { ...old };
-        // 지난 장표에 적힌 폐기율(r)이 있는 달은 그 율은 그대로 두고 톤만 파일 값으로
-        for (const [m, t] of Object.entries(w.tons)) { const o = old[m]; waste[m] = o && typeof o === 'object' && Number.isFinite(o.r) ? { t, r: o.r } : t; }
-        store.upsert('kpi', { id: cur.id, notes: { ...(c2.notes || {}), waste, wasteItems: w.items, wasteSrc: f.name } });
-        toastFn(`폐기물량 ${Object.keys(w.tons).length}개월을 「${w.sheet}」 시트에서 가져왔습니다.`);
-      } catch (err) { toastFn('폐기 파일을 읽지 못했습니다: ' + (err.message || err)); }
+        toastFn('폐기물량 읽는 중…');
+        toastFn(await applyWaste(f));
+      } catch (err) { toastFn('폐기물량을 가져오지 못했습니다: ' + (err.message || err)); }
       return;
     }
     if (e.target.id === 'fmIn' && e.target.files.length) {
